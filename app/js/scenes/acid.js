@@ -1,17 +1,50 @@
 // Acid: MilkDrop, through Butterchurn. The presets keep their light and shade; the cover supplies the colour.
-import { css, HOUSE } from "../palette.js";
+import { HOUSE } from "../palette.js";
 
 const HOLD = 24,
   FADE = 3.5; // seconds
 let presets;
+// "Someone + Another - the name (a remix)" is called "The name".
+const title = (key) =>
+  (key.split(" - ")[1] || key)
+    .replace(/\s*[([].*/, "")
+    .trim()
+    .replace(/^./, (c) => c.toUpperCase());
+
+// The cover's colours, as the last thing the preset's own shader does: keep the light and shade, change the hue.
+// It is the browser's "color" blend, without the browser having to blend the whole screen again.
+export function tinted(preset, colours) {
+  const vec = (c) => `vec3(${c.map((v) => Math.min(1, v).toFixed(4)).join(",")})`;
+  const steps = colours.length - 1;
+  const mixes = colours
+    .slice(1)
+    .map((c, i) => `ink = mix(ink, ${vec(c)}, clamp(along * ${steps}. - ${i}., 0., 1.));`)
+    .join("\n");
+  const tint = `{
+    ret = clamp(ret, 0., 1.);
+    float along = dot(vec2(vUv.x - .5, .5 - vUv.y), vec2(.9097, .0902)) + .5;
+    vec3 ink = ${vec(colours[0])};
+    ${mixes}
+    const vec3 eye = vec3(.3, .59, .11);
+    float light = dot(ret, eye);
+    ink += light - dot(ink, eye);
+    float low = min(min(ink.r, ink.g), ink.b), high = max(max(ink.r, ink.g), ink.b);
+    if (low < 0.) ink = light + (ink - light) * light / (light - low);
+    if (high > 1.) ink = light + (ink - light) * (1. - light) / (high - light);
+    ret = mix(ret, ink, .88);
+  }`;
+  const end = preset.comp.lastIndexOf("}");
+  return { ...preset, comp: preset.comp.slice(0, end) + tint + "}" };
+}
 
 export default {
   id: "acid",
   name: "Acid",
   height: 720,
   card: true, // the host shows the info card over it
+  energy: 0.85,
 
-  create({ stage, canvas, signal, palette }) {
+  create({ canvas, signal, palette, saved }) {
     const engine = window.butterchurn.default || window.butterchurn;
     const gl = canvas.getContext("webgl2", {
       alpha: false,
@@ -31,26 +64,61 @@ export default {
       at = 0,
       next = Infinity,
       gone = false;
+    const favourites = () => saved.get("favourites") || [],
+      loved = (i) => favourites().includes(names[i][0]),
+      // Playing only favourites with none chosen would be a blank screen.
+      playable = (i) => !saved.get("favourites.only") || !names.some((_, k) => loved(k)) || loved(i);
+    const colours = palette.list.length > 1 ? palette.list : [palette.second, palette.accent];
+    const play = (seconds) =>
+      visualizer.loadPreset(palette === HOUSE ? names[at][1] : tinted(names[at][1], colours), seconds);
+    function step(by) {
+      for (let n = 0; n < names.length; n++) {
+        at = (at + by + names.length) % names.length;
+        if (playable(at)) return;
+      }
+    }
     (presets ??= fetch("/vendor/presets.json").then((r) => r.json())).then((all) => {
       if (gone) return;
       names = Object.entries(all);
-      visualizer.loadPreset(names[0][1], 0);
+      at = Math.floor(Math.random() * names.length);
+      if (!playable(at)) step(1);
+      play(0);
       next = 0;
     });
-    if (palette !== HOUSE) {
-      const colours = palette.list.length > 1 ? palette.list : [palette.second, palette.accent];
-      stage.insertAdjacentHTML(
-        "beforeend",
-        `<div class="fill" style="mix-blend-mode:color;opacity:.88;background:linear-gradient(100deg,${colours.map((c) => css(c)).join(",")})"></div>`,
-      );
-    }
     return {
+      // Extra rows for the menu.
+      options() {
+        if (!names.length) return [];
+        const name = names[at][0];
+        return [
+          {
+            name: "Preset",
+            value: title(name),
+            change(by) {
+              step(by);
+              play(1);
+              next = 0;
+            },
+          },
+          {
+            name: "Favourite",
+            value: loved(at) ? "Yes" : "No",
+            change: () =>
+              saved.set("favourites", loved(at) ? favourites().filter((f) => f !== name) : [...favourites(), name]),
+          },
+          {
+            name: "Play",
+            value: saved.get("favourites.only") ? "Favourites" : "All presets",
+            change: () => saved.set("favourites.only", !saved.get("favourites.only")),
+          },
+        ];
+      },
       frame(t, dt) {
         if (!names.length) return;
         if (!next) next = t + HOLD;
         if (t > next) {
-          at = (at + 1) % names.length;
-          visualizer.loadPreset(names[at][1], FADE);
+          step(1);
+          play(FADE);
           next = t + HOLD;
         }
         const wave = signal.wave(1024);

@@ -65,3 +65,12 @@ test("a cover's colours are found, vivid ones first", () => {
   assert.ok(p.list.some((c) => c[0] > 0.9) && p.list.some((c) => c[2] > 0.9));
   assert.equal(fromPixels(paint([[500, 120, 120, 120]])).list.length, 1);
 });
+
+test("a full band reads as livelier than a held note", () => {
+  const l = ready();
+  play(l, 25, (t) => sample(t, 120) * 0.5);
+  const band = l.energy;
+  play(l, 25, (t) => 0.06 * Math.sin(6.283 * 330 * t));
+  assert.ok(l.music);
+  assert.ok(band > l.energy + 0.25, `${band.toFixed(2)} and then ${l.energy.toFixed(2)}`);
+});

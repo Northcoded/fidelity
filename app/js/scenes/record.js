@@ -223,6 +223,8 @@ export default {
   id: "record",
   name: "Record",
   height: 1080,
+  resizes: true, // the host may change the canvas size while it runs
+  energy: 0.45, // how lively it is, 0 to 1, for the director
 
   create({ stage, canvas, signal, palette }) {
     const view = fullscreenShader(canvas, SHADER, "R C T G X W Z D E V N NA O P Q BA BB H I");

@@ -285,6 +285,7 @@ export default {
   id: "heritage",
   name: "Heritage",
   height: 1080,
+  energy: 0.35,
   fixed: true, // always drawn at 1080p: it is cheap, and the lettering needs it
 
   create({ stage, canvas, signal, palette, record }) {

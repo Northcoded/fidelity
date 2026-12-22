@@ -7,6 +7,7 @@
 //   bands(n)        n spectrum bars, low to high, 0..1
 //   wave(n)         the latest waveform as bytes, for MilkDrop
 //   music, bpm      what it thinks is going on; bpm is 0 when unsure
+//   energy          0 sparse and quiet for this record .. 1 busy and loud, over the last ten seconds or so
 //   phase()         position inside the current beat, 0..1, or -1 when unsure
 function FFT(n) {
   var c = new Float32Array(n / 2),
@@ -80,6 +81,7 @@ export function Listener(sr) {
       active: 0,
       starts: 0,
       gaps: 0,
+      energy: 0.5,
       name: "",
     },
     M = Math.ceil(hz * 6),
@@ -101,6 +103,9 @@ export function Listener(sr) {
     nm = 0,
     nh = 0,
     kick = 0,
+    loudest = 1e-4,
+    busy = 0,
+    busiest = 1e-3,
     hat = 0,
     pad = 0,
     mid = 0,
@@ -198,6 +203,10 @@ export function Listener(sr) {
       if (!L.music && up > hz * 0.7) {
         L.music = true;
         L.starts++;
+        loudest = 1e-4;
+        busiest = 1e-3;
+        busy = 0;
+        L.energy = 0.5;
         L.since = L.hops;
       }
       if (L.music && down > hz * 5) {
@@ -223,6 +232,14 @@ export function Listener(sr) {
     var o = Math.max(0, fl - flAvg);
     flPk = follow(flPk, o, 0.05);
     o /= flPk;
+    if (L.music && L.hops - L.since > hz * 3) {
+      // How loud, and how much is happening, against the most this side has managed so far.
+      busy += (fl - busy) * (1 - Math.exp(-1 / (hz * 4)));
+      loudest = Math.max(avg, loudest);
+      busiest = Math.max(busy, busiest);
+      var lively = 0.5 * Math.min(1, avg / loudest) + 0.5 * Math.min(1, busy / busiest);
+      L.energy += (lively - L.energy) * (1 - Math.exp(-1 / (hz * 4)));
+    }
     kick = Math.max(kick * Math.exp(-6.5 / hz), Math.min(1, (B / rb) * 0.55 + o * Math.min(1, (B / rb) * 1.6) * 0.6));
     hat = Math.max(hat * Math.exp(-14 / hz), Math.min(1, Math.pow(T / rh, 0.8)));
     mid += (Math.min(1, D / rm) - mid) * (D / rm > mid ? 0.4 : 0.09);
