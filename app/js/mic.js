@@ -1,5 +1,6 @@
 // The microphone, with every speech "improvement" switched off: they ruin music.
 import { Listener } from "./listener.js";
+import { toWav } from "./names.js";
 
 export async function openMic(wanted) {
   if (!navigator.mediaDevices) throw { name: "Insecure" };
@@ -37,7 +38,16 @@ export async function openMic(wanted) {
   const listener = Listener(context.sampleRate);
   const source = context.createMediaStreamSource(stream);
   const tap = context.createScriptProcessor(1024, 1, 1);
-  tap.onaudioprocess = (e) => listener.push(e.inputBuffer.getChannelData(0));
+  // The last 12 seconds, in memory only, for naming the record.
+  const kept = new Float32Array(Math.ceil(context.sampleRate * 12));
+  let written = 0,
+    heard = 0;
+  tap.onaudioprocess = (e) => {
+    const samples = e.inputBuffer.getChannelData(0);
+    for (const v of samples) kept[written++ % kept.length] = v;
+    heard = performance.now() / 1000;
+    listener.push(samples);
+  };
   source.connect(tap);
   tap.connect(context.destination);
 
@@ -47,6 +57,12 @@ export async function openMic(wanted) {
     id: track.getSettings().deviceId || wanted || "",
     name: track.label || "Microphone",
     onlost: null,
+    async clip(seconds) {
+      const n = Math.min(kept.length, written, Math.floor(seconds * context.sampleRate)),
+        from = heard - n / context.sampleRate;
+      const samples = Float32Array.from({ length: n }, (_, i) => kept[(written - n + i) % kept.length]);
+      return { from, wav: await toWav(samples, context.sampleRate) };
+    },
     keep: [source, tap],
     close() {
       track.onended = null;

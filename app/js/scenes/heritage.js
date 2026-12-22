@@ -157,12 +157,16 @@ function dial(canvas, tint) {
     x.restore();
     // the cover's colour, as light behind the paper
     if (tint) {
+      x.save();
+      rr(x, X0, Y0, X1, Y1, 22);
+      x.clip();
       x.globalCompositeOperation = "color";
       x.globalAlpha = 0.8;
       x.fillStyle = tint;
       x.fillRect(X0, Y0, X1 - X0, Y1 - Y0);
       x.globalAlpha = 1;
       x.globalCompositeOperation = "source-over";
+      x.restore();
     }
     // glass, recess and bezel, painted over the needle
     over = document.createElement("canvas");
@@ -294,14 +298,20 @@ export default {
     const say = (node, text) => {
       if (node.textContent !== text) node.textContent = text;
     };
+    let line = "",
+      title = "";
     return {
+      track: (name) => (title = name),
+      lyric: (text) => (line = text),
       frame(t, dt) {
         meter(signal.level(), dt);
         bars(signal.bands(48));
         say(big, !signal.music ? "Quiet" : signal.bpm ? Math.round(signal.bpm) + " BPM" : "Listening");
         say(
           small,
-          !signal.music ? "Waiting for the needle" : record ? `${record.artist}, ${record.album}` : "Music playing",
+          !signal.music
+            ? "Waiting for the needle"
+            : line || (record ? `${record.artist}, ${title || record.track || record.album}` : "Music playing"),
         );
       },
     };

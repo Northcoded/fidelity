@@ -9,6 +9,7 @@ export default {
   id: "acid",
   name: "Acid",
   height: 720,
+  card: true, // the host shows the info card over it
 
   create({ stage, canvas, signal, palette }) {
     const engine = window.butterchurn.default || window.butterchurn;

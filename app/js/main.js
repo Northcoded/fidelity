@@ -1,8 +1,11 @@
 // The host: starts the microphone, runs one scene at a time, keeps it smooth, and handles the remote.
 import scenes from "./scenes/index.js";
 import { openMic } from "./mic.js";
-import { openDemo } from "./demo.js";
-import { HOUSE } from "./palette.js";
+import { openDemo, demoNames } from "./demo.js";
+import { follow, fromServer } from "./names.js";
+import { lyricsView } from "./lyrics.js";
+import { menu as makeMenu } from "./menu.js";
+import { HOUSE, readable } from "./palette.js";
 import { loadRecords, prepare } from "./records.js";
 
 const $ = (id) => document.getElementById(id);
@@ -32,6 +35,11 @@ let wantScene = Math.max(
 );
 let wantRecord = saved.get("record"); // a cover's address, "none", or null when never chosen
 let details = saved.get("details") ?? false;
+let wantLyrics = saved.get("lyrics") ?? true;
+let naming = { allowed: false, ready: false, problem: "" }; // may records be named? allowed is null until someone is asked
+let source = null; // who answers questions about the music: the server, or the pretend record
+let follower = null; // what's playing, when records are being named
+let named = null; // the record being played, as the scenes want it
 let fps = 0,
   updateWaiting = null,
   attempt = 0;
@@ -79,13 +87,119 @@ function changeRecord(by) {
     next = all[(all.indexOf(chosen()) + by + all.length) % all.length];
   wantRecord = next ? next.cover : "none";
   saved.set("record", wantRecord);
-  tip(next ? `${next.artist}, ${next.album}` : "No record chosen");
-  prepare(next).then(() => {
-    if (next !== chosen() || !live) return;
-    if (live.run.drop) input.listener.music && live.run.drop(next);
-    else show(); // other scenes take the new colours by starting again
+  prepare(next).then(() => next === chosen() && !follower && present());
+}
+
+// What the scenes should show now: the record that was recognised, or the one you chose if naming is off.
+function current() {
+  const r = follower ? named : chosen();
+  return r?.palette ? r : null;
+}
+
+function dress() {
+  const r = current(),
+    colours = readable(r?.palette || HOUSE);
+  $("stage").style.setProperty("--accent", colours.text);
+  $("stage").style.setProperty("--card", colours.panel);
+  if (!r) return;
+  const [picture, title, artist, year] = ["img", ".title", ".artist", ".year"].map((q) => $("card").querySelector(q));
+  if (r.cover) picture.src = r.cover;
+  picture.style.visibility = r.image ? "visible" : "hidden";
+  title.textContent = r.track || r.album;
+  artist.textContent = r.artist;
+  year.textContent = [r.track && r.album, r.year].filter(Boolean).join(", ");
+}
+
+// A different record: let the scene reveal it, or start the scene again in its colours.
+function present() {
+  dress();
+  if (!live) return;
+  if (live.run.drop) input.listener.music && live.run.drop(pictured());
+  else show();
+}
+const pictured = () => (current()?.image ? current() : null);
+
+// ---------- naming what's playing
+
+function startNaming() {
+  follower = null;
+  named = null;
+  words.set([]);
+  if (!input || (!input.demo && !naming.allowed)) return;
+  source = input.demo ? demoNames(input.listener, records) : fromServer(input);
+  follower = follow({
+    ...source,
+    listener: input.listener,
+    async onalbum(album, song) {
+      const r = { ...album, track: song.title, ready: undefined };
+      if (r.cover) await prepare(r);
+      else r.palette = HOUSE;
+      if (follower?.album !== album) return; // it changed while the picture loaded
+      named = r;
+      r.track = follower.song.title;
+      present();
+      sing();
+    },
+    ontrack(song) {
+      if (!named) return;
+      named.track = song.title;
+      dress();
+      live?.run.track?.(song.title);
+      sing();
+    },
   });
 }
+
+async function sing() {
+  const song = follower.song;
+  words.set([]);
+  try {
+    const { lines } = await source.lyrics(follower.album, song);
+    if (follower?.song?.title === song.title) words.set(lines);
+  } catch (e) {
+    console.warn("Lyrics:", e.message);
+  }
+}
+
+let choosing = false;
+async function changeAlbum(by) {
+  const { song, album } = follower;
+  if (!song || choosing) return;
+  choosing = true;
+  try {
+    const others = follower.others.length ? follower.others : await source.others(song);
+    if (others.length < 2) return tip("This song isn’t on any other album I can find.");
+    const next = others[(others.findIndex((o) => o.id === album.id) + by + others.length) % others.length];
+    const right = await source.correct(song, album.id, next);
+    if (follower.album !== album) return;
+    follower.correct(right, others);
+    const r = { ...right, track: follower.song.title };
+    if (r.cover) await prepare(r);
+    else r.palette = HOUSE;
+    named = r;
+    present();
+  } catch (e) {
+    tip("Couldn’t change the album: " + e.message);
+  } finally {
+    choosing = false;
+    menu.draw();
+  }
+}
+
+async function askNaming(allowed) {
+  $("tip").classList.remove("on");
+  naming = await (await fetch("/api/names", { method: "POST", body: JSON.stringify({ allowed }) })).json();
+  startNaming();
+  if (live) present();
+  tip(
+    allowed
+      ? "Fidelity will name your records. The first time, it needs a minute to get ready."
+      : "Records won’t be named. You can change this in the menu.",
+    6000,
+  );
+}
+
+const words = lyricsView($("lyrics"));
 
 // ---------- scenes
 
@@ -98,7 +212,7 @@ function stopScene() {
 function show() {
   const scene = scenes[wantScene],
     music = input.listener.music,
-    record = chosen()?.palette ? chosen() : null;
+    record = current();
   const height = scene.fixed ? scene.height : Math.min(scene.height, saved.get("height." + scene.id) || scene.height);
   stopScene();
   const canvas = Object.assign(document.createElement("canvas"), {
@@ -115,7 +229,8 @@ function show() {
     record,
   });
   live = { scene, run, canvas, height, slow: 0, warm: 3 };
-  if (music) run.settle?.(record);
+  if (music) run.settle?.(pictured());
+  dress();
 }
 
 function changeScene(by) {
@@ -153,9 +268,26 @@ function frame(now) {
   last = now;
   if (listener.music !== wasMusic) {
     wasMusic = listener.music;
-    if (wasMusic) ($("tip").classList.remove("on"), live.run.drop?.(chosen()?.palette ? chosen() : null));
-    else ((quietSince = now), live.run.end?.());
+    if (wasMusic) {
+      $("tip").classList.remove("on");
+      named = null;
+      dress();
+      live.run.drop?.(pictured());
+      if (naming.allowed == null && !input.demo)
+        tip("Name your records? Short clips go to Shazam and are never kept.  OK: yes   Back: no", 1e9);
+    } else {
+      quietSince = now;
+      live.run.end?.();
+      words.set([]);
+    }
   }
+  follower?.tick();
+  const line = words.show(follower?.position() ?? null, wantLyrics && !live.run.lyric && !live.run.busy?.());
+  live.run.lyric?.(wantLyrics ? line : "");
+  $("card").classList.toggle(
+    "on",
+    Boolean(current() && listener.music && (live.scene.card || (live.run.drop && !pictured()))),
+  );
   live.run.frame(now / 1000, dt);
   if (!window.booted) ((window.booted = true), beat());
 
@@ -165,6 +297,7 @@ function frame(now) {
   [frames, since] = [0, now];
   keepSmooth();
   drawDetails();
+  menu.draw();
   // A new version waits for the side to end.
   if (updateWaiting && !listener.music && now - quietSince > 1500) location.reload();
 }
@@ -180,8 +313,11 @@ function drawDetails() {
     input.name,
     `Sound ${l.db.toFixed(0)} dB, room ${l.floor.toFixed(0)} dB`,
     `${fps.toFixed(0)} fps, ${live.height}p`,
+    follower?.state,
     version.slice(0, 12),
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 // ---------- listening
@@ -197,6 +333,8 @@ const PROBLEMS = {
 function home() {
   attempt++;
   stopScene();
+  menu.hide();
+  follower = null;
   input?.close();
   input = null;
   drawDetails();
@@ -215,6 +353,8 @@ async function listen({ demo = false, learn = false, mic = saved.get("mic") } = 
   const mine = ++attempt;
   window.waiting = true;
   stopScene();
+  menu.hide();
+  follower = null;
   input?.close();
   input = null;
   screen(demo ? "Starting" : "Waiting for the microphone", demo ? "" : "If the browser asks, choose Allow.");
@@ -271,12 +411,15 @@ async function listen({ demo = false, learn = false, mic = saved.get("mic") } = 
 function begin() {
   $("screen").hidden = true;
   wasMusic = false;
+  startNaming();
   show();
   if (!input.listener.music) tip(input.demo ? "Pretend record. It starts in a moment." : "Drop the needle.", 6000);
 }
 
 function trouble(e) {
   stopScene();
+  menu.hide();
+  follower = null;
   input?.close();
   input = null;
   window.booted = true; // the app itself is fine
@@ -291,20 +434,66 @@ navigator.mediaDevices?.addEventListener("devicechange", () => {
   if (!input && !$("screen").hidden && $("screen").textContent.startsWith("Can’t hear")) setTimeout(listen, 1500);
 });
 
-// ---------- remote and keyboard
+// ---------- the remote: a TV's own, a USB one, or a keyboard
 
-addEventListener("keydown", (e) => {
-  const buttons = [...$("screen").querySelectorAll("button")],
-    arrow = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
-  if (["Escape", "Backspace", "BrowserBack", "GoBack"].includes(e.key)) return (e.preventDefault(), home());
+const onOff = (v) => (v ? "On" : "Off");
+const menu = makeMenu($("menu"), () => [
+  { name: "Scene", value: scenes[wantScene].name, change: changeScene },
+  follower
+    ? {
+        name: "Album",
+        value: choosing
+          ? "Changing"
+          : follower.album?.album || (input.listener.music ? "Finding out" : "Nothing playing"),
+        change: changeAlbum,
+      }
+    : { name: "Record", value: chosen() ? chosen().album : "None", change: changeRecord },
+  {
+    name: "Lyrics",
+    value: onOff(wantLyrics),
+    change: () => saved.set("lyrics", (wantLyrics = !wantLyrics)),
+  },
+  { name: "Name my records", value: onOff(naming.allowed), change: () => askNaming(!naming.allowed) },
+  { name: "Details", value: onOff(details), change: () => (saved.set("details", (details = !details)), drawDetails()) },
+  { name: "Start screen", change: home },
+]);
+
+function press(key) {
   if (!$("screen").hidden) {
-    if (arrow && buttons.length)
-      (e.preventDefault(),
-        buttons[(buttons.indexOf(document.activeElement) + arrow + buttons.length) % buttons.length].focus());
+    const buttons = [...$("screen").querySelectorAll("button")],
+      by = { left: -1, up: -1, right: 1, down: 1 }[key];
+    if (by && buttons.length)
+      buttons[(buttons.indexOf(document.activeElement) + by + buttons.length) % buttons.length].focus();
+    else if (key === "ok") (buttons.includes(document.activeElement) ? document.activeElement : buttons[0])?.click();
+    else if (key === "back") home();
     return;
   }
-  if (arrow) (e.preventDefault(), /Left|Right/.test(e.key) ? changeScene(arrow) : changeRecord(arrow));
-  else if (e.key === "Enter") ((details = !details), saved.set("details", details), drawDetails());
+  if (menu.open) return menu.key(key);
+  const asking = naming.allowed == null && input.listener.music && !input.demo;
+  if (asking && (key === "ok" || key === "back")) return askNaming(key === "ok");
+  if (key === "left" || key === "right") changeScene(key === "right" ? 1 : -1);
+  else if (key === "info") ((details = !details), saved.set("details", details), drawDetails());
+  else if (key !== "back") menu.show();
+}
+
+const KEYS = {
+  ArrowUp: "up",
+  ArrowDown: "down",
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  Enter: "ok",
+  Escape: "back",
+  Backspace: "back",
+  BrowserBack: "back",
+  GoBack: "back",
+  ContextMenu: "menu",
+  m: "menu",
+  i: "info",
+};
+addEventListener("keydown", (e) => {
+  if (!KEYS[e.key] || e.ctrlKey || e.altKey || e.metaKey) return;
+  e.preventDefault();
+  press(KEYS[e.key]);
 });
 
 // ---------- the server: new versions, new covers, and "still alive"
@@ -322,6 +511,8 @@ function beat() {
     bpm: l && Math.round(l.bpm),
     sound: l && Math.round(l.db),
     room: l && Math.round(l.floor),
+    song: follower?.song && follower.state + (follower.album ? ` (${follower.album.album})` : ""),
+    names: follower?.state || (naming.allowed ? naming.problem : "") || (naming.allowed ? "" : "not naming records"),
     waiting: updateWaiting,
   };
   fetch("/api/heartbeat", { method: "POST", body: JSON.stringify(body) }).catch(() => {});
@@ -339,6 +530,27 @@ events.addEventListener("records", async () => {
   records = await loadRecords();
   prepare(chosen());
 });
+events.addEventListener("names", async () => {
+  const before = naming;
+  await loadNaming();
+  if (input && before.allowed !== naming.allowed) startNaming();
+  if (naming.problem && naming.problem !== before.problem) tip(naming.problem, 10000);
+  if (naming.ready && !before.ready) follower?.retry();
+});
+// Buttons on the TV's own remote arrive through the server.
+let lastKey = 0;
+events.addEventListener("key", (e) => {
+  if (e.data === "ok" && performance.now() - lastKey < 400) return; // held down
+  if (e.data === "ok") lastKey = performance.now();
+  press(e.data);
+});
+
+async function loadNaming() {
+  try {
+    naming = await (await fetch("/api/names")).json();
+  } catch {}
+}
+await loadNaming();
 
 records = await loadRecords();
 await prepare(chosen());

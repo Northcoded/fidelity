@@ -6,6 +6,10 @@
   /api/records      what the covers folder holds
   /api/events       tells open pages about new versions and new covers
   /api/heartbeat    pages say they are alive; the Pi's updater reads this
+  /api/identify     what song is this clip?
+  /api/album        which album is that song on, and which others could it be?
+  /api/lyrics       words, in time with the music
+  /api/names        may Fidelity name records? (off until you say yes)
 """
 import argparse
 import hashlib
@@ -17,7 +21,10 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
+
+from box import remote
+from box.names import Names
 
 PICTURES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"}
 mimetypes.add_type("text/javascript", ".js")
@@ -65,6 +72,7 @@ class Watcher:
 
     def __init__(self, app, covers, state, dev):
         self.app, self.covers, self.state, self.dev = app, covers, state, dev
+        self.keys, self.settings = [], 0  # buttons pressed on the TV's remote, and how often settings changed
         self.changed = threading.Condition()
         self.look()
 
@@ -77,17 +85,28 @@ class Watcher:
         """While you work, reload at once. Otherwise the page waits for the record to end."""
         return self.dev or (self.state / "preview").exists()
 
+    def wake(self):
+        with self.changed:
+            self.changed.notify_all()
+
+    def press(self, key):
+        self.keys = [*self.keys[-20:], (time.time(), key)]
+        self.wake()
+
+    def names_changed(self):
+        self.settings += 1
+        self.wake()
+
     def run(self):
         while True:
             time.sleep(0.4 if self.now else 2)
             before = (self.version, self.records)
             self.look()
             if (self.version, self.records) != before:
-                with self.changed:
-                    self.changed.notify_all()
+                self.wake()
 
 
-def make_handler(app, covers, state, watcher):
+def make_handler(app, covers, state, watcher, names, tv):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -118,12 +137,17 @@ def make_handler(app, covers, state, watcher):
                 return self.events()
             if path == "/api/records":
                 return self.reply(list_records(covers))
+            if path == "/api/names":
+                return self.reply(names.status())
+            if path == "/api/lyrics":
+                q = dict(parse_qsl(urlsplit(self.path).query))
+                return self.attempt(lambda: names.library.lyrics(q.get("artist", ""), q.get("title", ""), q.get("album", ""), int(float(q.get("seconds") or 0))))
             if path == "/api/version":
                 return self.reply({"version": watcher.version})
             if path in ("/", "/index.html"):
                 page = (app / "index.html").read_text(encoding="utf-8").replace("__VERSION__", app_version(app))
                 return self.reply(page.encode(), "text/html; charset=utf-8")
-            root, name = (covers, path[8:]) if path.startswith("/covers/") else (app, path[1:])
+            root, name = (covers, path[8:]) if path.startswith("/covers/") else (state / "library/art", path[5:]) if path.startswith("/art/") else (app, path[1:])
             root = root.resolve()
             try:
                 file = (root / name).resolve()
@@ -135,22 +159,49 @@ def make_handler(app, covers, state, watcher):
 
         do_HEAD = do_GET
 
+        def attempt(self, work):
+            """The internet is allowed to fail; the page carries on without."""
+            try:
+                return self.reply(work())
+            except (OSError, RuntimeError, ValueError, KeyError) as problem:
+                print(f"{self.path.split('?')[0]}: {type(problem).__name__}: {problem}", flush=True)
+                return self.reply({"error": str(problem) or type(problem).__name__}, status=502)
+
         def do_POST(self):
-            size = int(self.headers.get("Content-Length") or 0)
-            if not self.local() or self.path != "/api/heartbeat" or size > 20000:
+            size, most = int(self.headers.get("Content-Length") or 0), 2_000_000 if self.path == "/api/identify" else 50_000
+            if not self.local() or size > most or self.path not in ("/api/heartbeat", "/api/identify", "/api/album", "/api/names"):
                 self.close_connection = True
                 return self.reply({"error": "Not found"}, status=404)
+            body = self.rfile.read(size)
+            if self.path == "/api/identify":
+                return self.attempt(lambda: names.identify(body))
             try:
-                report = json.loads(self.rfile.read(size))
-                if not isinstance(report, dict):
+                sent = json.loads(body)
+                if not isinstance(sent, dict):
                     raise ValueError
             except ValueError:
                 return self.reply({"error": "Not JSON"}, status=400)
+            if self.path == "/api/names":
+                names.allow(sent.get("allowed"))
+                return self.reply(names.status())
+            if self.path == "/api/album":
+                return self.attempt(lambda: self.album(sent))
+            return self.heartbeat(sent)
+
+        def album(self, sent):
+            if sent.get("right"):
+                return {"album": names.library.correct(sent["song"], sent.get("wrong"), sent["right"])}
+            if sent.get("others"):
+                return {"others": names.library.candidates(sent["song"])}
+            album, others = names.library.album_for(sent["song"])
+            return {"album": album, "others": others}
+
+        def heartbeat(self, report):
             if report.get("ok") is False:
                 print("Page failed:", report.get("error"), flush=True)
             state.mkdir(parents=True, exist_ok=True)
             fresh = state / f"heartbeat.{threading.get_ident()}"
-            fresh.write_text(json.dumps({**report, "time": time.time()}))
+            fresh.write_text(json.dumps({**report, "time": time.time(), "remote": tv.get("state"), "remote_used": tv.get("pressed")}))
             os.replace(fresh, state / "heartbeat.json")
             self.reply({"ok": True})
 
@@ -161,7 +212,8 @@ def make_handler(app, covers, state, watcher):
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
-            sent = {"version": None, "records": watcher.records}
+            sent = {"version": None, "records": watcher.records, "settings": watcher.settings}
+            key_time = time.time()
             try:
                 while True:
                     if sent["version"] != watcher.version:
@@ -170,6 +222,13 @@ def make_handler(app, covers, state, watcher):
                     if sent["records"] != watcher.records:
                         sent["records"] = watcher.records
                         self.wfile.write(b"event: records\ndata: {}\n\n")
+                    if sent["settings"] != watcher.settings:
+                        sent["settings"] = watcher.settings
+                        self.wfile.write(b"event: names\ndata: {}\n\n")
+                    for when, key in watcher.keys:
+                        if when > key_time:
+                            key_time = when
+                            self.wfile.write(f"event: key\ndata: {key}\n\n".encode())
                     self.wfile.write(b": still here\n\n")
                     self.wfile.flush()
                     with watcher.changed:
@@ -182,9 +241,12 @@ def make_handler(app, covers, state, watcher):
 
 def serve(app, covers, state, port, dev=False):
     app, covers, state = Path(app), Path(covers), Path(state)
-    watcher = Watcher(app, covers, state, dev)
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app, covers, state, watcher))
+    watcher, tv = Watcher(app, covers, state, dev), {"state": "off"}
+    names = Names(state, lambda: list_records(covers), watcher.names_changed)
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app, covers, state, watcher, names, tv))
     server.daemon_threads = True
+    if not dev:  # your computer's screen doesn't need one
+        threading.Thread(target=remote.run, args=(watcher.press, tv), daemon=True).start()
     threading.Thread(target=watcher.run, daemon=True).start()
     return server
 

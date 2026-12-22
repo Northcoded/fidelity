@@ -4,7 +4,7 @@ You need Python 3.9 or newer. There is nothing to install and no build step: the
 
 ```bash
 ./dev              # run it here, with your microphone
-./dev demo         # run it here, with a pretend record
+./dev demo         # run it here, with a pretend record that has names and lyrics
 ./dev tv           # show your work on the TV as you save
 ./dev covers       # copy data/covers to the Pi
 ./dev check        # run the tests
@@ -32,8 +32,13 @@ On the Pi, `fidelity status` shows what's running and what it hears. `fidelity l
 | `app/js/listener.js` | Sound in; level, spectrum, beat and music-or-quiet out |
 | `app/js/mic.js`, `demo.js` | Where the sound comes from |
 | `app/js/palette.js` | Colours from a cover |
+| `app/js/names.js` | Follows the record: when to ask what is playing, and what to believe |
+| `app/js/lyrics.js`, `menu.js` | What their names say |
 | `app/js/scenes/` | The visuals |
 | `server.py` | Serves the app on localhost, here and on the Pi |
+| `box/names.py`, `shazam.py` | Permission, and one answer per clip |
+| `box/albums.py` | From a song to the right album, its cover and lyrics |
+| `box/remote.py` | The TV's remote, over HDMI-CEC |
 | `pi/fidelity.py` | Installs, updates and rolls back |
 
 ## Adding a scene
@@ -67,6 +72,6 @@ export default {
 
 `create` receives `{ stage, canvas, signal, palette, record }`. The canvas always fills the screen, so draw relative to its size. For ordinary page elements, add them to `stage`, which is 1920 × 1080 on every screen.
 
-A scene may also return `drop(record)`, called when the needle drops; `end()`, when the side ends; `settle(record)`, when it's opened while music is already playing; and `dispose()`, to let go of anything it holds.
+A scene may also return `drop(record)`, called when the needle drops; `end()`, when the side ends; `settle(record)`, when it's opened while music is already playing; `track(title)`, when the next song on the record begins; and `dispose()`, to let go of anything it holds. While `busy()` returns true, lyrics stay out of its way. A scene that has `lyric(text)` gets the current line to show itself.
 
 `signal` is documented at the top of `listener.js`.

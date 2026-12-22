@@ -55,3 +55,65 @@ export function openDemo() {
     close: () => clearInterval(id),
   };
 }
+
+// Pretend answers to go with the pretend record, so names, lyrics and corrections can be worked on without a turntable.
+// The words are from St. Louis Blues (W. C. Handy, 1914).
+const WORDS = [
+  "I hate to see the evening sun go down",
+  "I hate to see the evening sun go down",
+  "’Cause my baby, he done left this town",
+  "Feeling tomorrow like I feel today",
+  "Feeling tomorrow like I feel today",
+  "I’ll pack my trunk, make my getaway",
+];
+export function demoNames(listener, records) {
+  const sleeve = records[0] || { artist: "Pretend Artist", album: "Pretend Record", year: "1954", cover: null };
+  const other = records[1];
+  const album = (r, id) => ({
+    ...r,
+    id,
+    tracks: ["First Song", "Second Song", "Third Song"].map((title) => ({ title, seconds: 20 })),
+  });
+  let began = 0,
+    was = false;
+  const now = () => performance.now() / 1000;
+  return {
+    async identify() {
+      if (listener.music && !was) began = now() - 8;
+      was = listener.music;
+      setTimeout(() => (was = listener.music), 9000);
+      const t = now() - began,
+        n = Math.floor(t / 20) % 3;
+      return {
+        at: now() - 5,
+        song: {
+          title: ["First Song", "Second Song", "Third Song"][n],
+          artist: sleeve.artist,
+          offset: Math.max(0, (t % 20) - 5),
+        },
+      };
+    },
+    albumFor: async () => ({
+      album: album(sleeve, "a"),
+      others: other
+        ? [
+            { ...sleeve, id: "a" },
+            { ...other, id: "b" },
+          ]
+        : [],
+    }),
+    others: async () =>
+      other
+        ? [
+            { ...sleeve, id: "a" },
+            { ...other, id: "b" },
+          ]
+        : [],
+    correct: async (song, wrong, right) =>
+      album(right.id === "b" ? { ...other, artist: sleeve.artist } : sleeve, right.id),
+    lyrics: async (a, song) => ({
+      lines: song.title === "Second Song" ? [] : WORDS.map((text, i) => ({ at: 1 + i * 3, text })),
+      instrumental: song.title === "Second Song",
+    }),
+  };
+}
