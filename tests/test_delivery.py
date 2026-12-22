@@ -54,7 +54,7 @@ class PretendPi(unittest.TestCase):
         self.env = {**os.environ, "HOME": str(self.home), "PATH": f"{tools}:{os.environ['PATH']}", "FIDELITY_SOURCE": str(self.github), "FIDELITY_PORT": str(self.port),
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}  # fmt: skip
         self.github.mkdir()
-        for name in ("app", "pi"):
+        for name in ("app", "box", "pi"):
             shutil.copytree(ROOT / name, self.github / name)
         shutil.copy(ROOT / "server.py", self.github)
         self.git("init", "-q", "-b", "main")
@@ -153,7 +153,7 @@ class PretendPi(unittest.TestCase):
         self.fidelity("update")
         work = self.home / "work"
         work.mkdir()
-        for name in ("app", "pi"):
+        for name in ("app", "box", "pi"):
             shutil.copytree(ROOT / name, work / name)
         for name in ("server.py", "dev"):
             shutil.copy(ROOT / name, work)

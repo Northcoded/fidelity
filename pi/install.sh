@@ -13,6 +13,7 @@ main() {
   local missing=()
   command -v git >/dev/null || missing+=(git)
   command -v chromium >/dev/null || command -v chromium-browser >/dev/null || missing+=(chromium)
+  python3 -c "import ensurepip" 2>/dev/null || missing+=(python3-venv)
   if [ ${#missing[@]} -gt 0 ]; then
     echo "Installing ${missing[*]}..."
     sudo apt-get update -qq

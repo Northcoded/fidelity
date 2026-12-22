@@ -79,6 +79,7 @@ export function Listener(sr) {
       last: 0,
       active: 0,
       starts: 0,
+      gaps: 0,
       name: "",
     },
     M = Math.ceil(hz * 6),
@@ -187,6 +188,7 @@ export function Listener(sr) {
     // music or quiet: up quickly, down slowly so the gap between songs doesn't count
     if (L.db > L.floor + 10) {
       up++;
+      if (L.music && down > hz * 0.6) L.gaps++; // a pause between songs
       down = 0;
     } else if (L.db < L.floor + 6) {
       down++;

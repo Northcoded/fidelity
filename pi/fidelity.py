@@ -79,6 +79,11 @@ def server_answers(version, seconds=15):
     return False
 
 
+def backend(release):
+    """Everything the server process is made of."""
+    return [(p.name, p.read_bytes()) for p in sorted([release / "server.py", *(release / "box").glob("*")]) if p.is_file()]
+
+
 def activate(version, restart=False):
     """Point at a release in one step, and restart the server if asked to or if the server itself changed."""
     old = CURRENT.resolve() if CURRENT.is_symlink() else None
@@ -90,8 +95,7 @@ def activate(version, restart=False):
     save("state.json", {**state, "activated": time.time()})
     if not old:
         setup()  # first time: the services have to exist before they can start
-    new = RELEASES / version / "server.py"
-    if restart or not old or not (old / "server.py").exists() or (old / "server.py").read_bytes() != new.read_bytes():
+    if restart or not old or backend(old) != backend(RELEASES / version):
         systemctl("restart", "fidelity-web.service")
 
 
@@ -146,7 +150,7 @@ def unpack(archive, version):
     shutil.rmtree(fresh, ignore_errors=True)
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(fresh, filter="data") if hasattr(tarfile, "data_filter") else tar.extractall(fresh)
-    for needed in ("server.py", "app/index.html", "app/js/main.js", "pi/fidelity.py"):
+    for needed in ("server.py", "app/index.html", "app/js/main.js", "pi/fidelity.py", "box/names.py"):
         if not (fresh / needed).is_file():
             raise RuntimeError(f"{needed} is missing")
     for script in ("server.py", "pi/fidelity.py"):
@@ -310,6 +314,10 @@ def status():
         return say("TV        not showing Fidelity")
     say(f"TV        {page.get('fps')} fps, {page.get('scene')} at {page.get('height')}p")
     say(f"Listening {page.get('mic') or 'no microphone'}: {'music' if page.get('music') else 'quiet'}, sound {page.get('sound')} dB, room {page.get('room')} dB, {page.get('bpm') or 'no'} BPM")
+    if page.get("song") or page.get("names"):
+        say(f"Playing   {page.get('song') or page.get('names')}")
+    used = page.get("remote_used")
+    say(f"Remote    {page.get('remote')}{f', last used {int((time.time() - used) / 60)} min ago' if used else ', no buttons heard yet' if page.get('remote') == 'connected' else ''}")
     if page.get("waiting"):
         say(f"Next      {page['waiting'][:8]}, when the music stops")
 

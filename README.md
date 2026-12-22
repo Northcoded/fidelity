@@ -2,11 +2,11 @@
 
 An immersive, audio-reactive listening experience for your records.
 
-Fidelity is a self-hosted listening companion. A Raspberry Pi with a microphone listens to your records and fills the television with visuals that follow the music, coloured by the album's cover. It doesn't play or control music, and it never records what it hears.
+Fidelity is a self-hosted listening companion. A Raspberry Pi with a microphone listens to your records and fills the television with visuals that follow the music, coloured by the album's cover. It doesn't play or control music, and it keeps no recordings.
 
 ## Project status
 
-Early, and changing quickly. It follows live music, finds the beat, and notices when the needle drops and when a side ends. It can't recognise records yet: you choose the cover.
+Early, and changing quickly. It follows live music, finds the beat, notices when the needle drops and when a side ends, names the record, and shows its cover and lyrics.
 
 ## Put it on a Raspberry Pi
 
@@ -16,14 +16,23 @@ You need a Raspberry Pi 4 with Raspberry Pi OS (the version with a desktop), a U
 curl -fsSL https://raw.githubusercontent.com/Northcoded/fidelity/main/pi/install.sh | bash
 ```
 
-It starts with the Pi and keeps itself up to date. Add covers to `~/fidelity-covers`, named `Artist - Album (Year).jpg`.
+It starts with the Pi and keeps itself up to date. Covers are found for you. To use your own instead, put them in `~/fidelity-covers`, named `Artist - Album (Year).jpg`.
 
-| Remote or keyboard | |
+| TV remote or keyboard | |
 |---|---|
 | Left, Right | Change the visual |
-| Up, Down | Choose the record |
-| Enter | Show or hide details |
-| Back, Escape | Start screen |
+| Up, Down, OK | Open the menu: album, lyrics, details and more |
+| Back | Close the menu |
+
+**Your TV's remote** works through the HDMI cable if the TV supports HDMI-CEC, which each maker names differently: Anynet+ (Samsung), SimpLink (LG), Bravia Sync (Sony), and so on. It may need turning on in the TV's settings. USB remotes and keyboards work too.
+
+## Naming records
+
+The first time you play something, Fidelity asks whether it may name your records. If you say yes, it sends clips of up to 10 seconds to Shazam: two when the music starts, then one now and then to keep its place. Clips are never saved. Say no, and nothing about the music leaves your house; you can choose the cover yourself.
+
+If it picks the wrong album, choose another in the menu. It remembers.
+
+Recognition uses [ShazamIO](https://github.com/shazamio/ShazamIO), which isn't made or approved by Shazam or Apple and may stop working. Track lists and covers come from Apple's public catalogue, and lyrics from [LRCLIB](https://lrclib.net).
 
 To remove it, run `fidelity uninstall`. Your covers stay.
 

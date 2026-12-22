@@ -162,11 +162,11 @@ function sleeve(stage) {
       card.style.setProperty("--accent", colours.text);
       cover.src = r.cover;
       cover.alt = `${r.album} by ${r.artist}, album cover`;
-      el(card, "title").textContent = r.album;
+      el(card, "title").textContent = r.track || r.album;
       el(card, "artist").textContent = r.artist;
-      el(card, "year").textContent = r.year || "";
+      el(card, "year").textContent = r.track ? [r.album, r.year].filter(Boolean).join(", ") : r.year || "";
       el(intro, "artist").textContent = r.artist;
-      el(intro, "year").textContent = r.year || "";
+      el(intro, "year").textContent = [r.track, r.year].filter(Boolean).join(", ");
       // The biggest size that fits three lines, then fix the line breaks so growing words can't move them.
       const title = el(intro, "title");
       const spans = r.album
@@ -190,6 +190,13 @@ function sleeve(stage) {
       );
       words = spans;
       step = Math.min(1, 7 / spans.length);
+    },
+    // The next song on the same record: only the title turns over.
+    track(title) {
+      const node = el(card, "title");
+      if (node.textContent === title) return;
+      node.classList.add("turning");
+      setTimeout(() => ((node.textContent = title), node.classList.remove("turning")), 350);
     },
     show(b, arriving) {
       const intro_ = arriving && b < BEATS.leave;
@@ -230,7 +237,9 @@ export default {
 
     const time = clock(),
       sleeves = [sleeve(stage), sleeve(stage)];
-    let arriving = null,
+    let from = null, // where the grooves were, when a record is named while the music is already playing
+      shown = null,
+      arriving = null,
       leaving = null,
       record = null,
       now = palette,
@@ -238,6 +247,7 @@ export default {
 
     return {
       drop(r) {
+        from = !record && shown && shown.dim > 0.5 ? { ...shown, left: 1 } : null;
         before = now;
         leaving?.hide();
         leaving = arriving;
@@ -262,6 +272,8 @@ export default {
         time.beat = BEATS.settled;
       },
       end: () => time.end(),
+      track: (title) => arriving?.track(title),
+      busy: () => !!record && time.beat < 31, // the reveal has the screen
 
       frame(t, dt) {
         const b = time.tick(dt, signal, !!record);
@@ -272,6 +284,12 @@ export default {
           arriving = null;
         }
         const p = record || b < 9.4 ? pose(b) : open(b);
+        if (from) {
+          from.left -= dt / 1.4;
+          if (from.left <= 0) from = null;
+          else for (const k of ["x", "y", "inner", "dim", "quiet"]) p[k] += (from[k] - p[k]) * ease(from.left);
+        }
+        shown = p;
         arriving?.show(b, true);
         leaving?.show(b, false);
 

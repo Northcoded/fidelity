@@ -25,7 +25,7 @@ sys.dont_write_bytecode = True
 from server import fingerprint, serve  # noqa: E402
 
 DATA, COVERS, PI = ROOT / "data", ROOT / "data/covers", ROOT / "data/pi"
-SHIPPED = ("app", "pi", "server.py")
+SHIPPED = ("app", "box", "pi", "server.py")
 SSH = ["ssh", "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/fidelity-%C", "-o", "ControlPersist=120", "-o", "ConnectTimeout=8"]
 REMOTE = "python3 ~/.local/bin/fidelity"
 
