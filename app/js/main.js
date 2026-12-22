@@ -5,6 +5,7 @@ import { openDemo, demoNames } from "./demo.js";
 import { follow, fromServer } from "./names.js";
 import { lyricsView } from "./lyrics.js";
 import { menu as makeMenu } from "./menu.js";
+import { director } from "./director.js";
 import { HOUSE, readable } from "./palette.js";
 import { loadRecords, prepare } from "./records.js";
 
@@ -36,6 +37,7 @@ let wantScene = Math.max(
 let wantRecord = saved.get("record"); // a cover's address, "none", or null when never chosen
 let details = saved.get("details") ?? false;
 let wantLyrics = saved.get("lyrics") ?? true;
+let directing = saved.get("directing") ?? true; // may the visual change by itself?
 let naming = { allowed: false, ready: false, problem: "" }; // may records be named? allowed is null until someone is asked
 let source = null; // who answers questions about the music: the server, or the pretend record
 let follower = null; // what's playing, when records are being named
@@ -145,6 +147,7 @@ function startNaming() {
       named.track = song.title;
       dress();
       live?.run.track?.(song.title);
+      crew.song();
       sing();
     },
   });
@@ -209,11 +212,18 @@ function stopScene() {
   $("scene").replaceChildren();
 }
 
-function show() {
+// How far a scene had to come down on this hardware. A new version may be faster, so it gets a fresh try.
+const lowered = (scene) => {
+  const was = saved.get("height." + scene.id);
+  return was?.version === version ? was.height : 0;
+};
+
+// needle: the record has just started, so the scene may make an entrance
+function show(needle = false) {
   const scene = scenes[wantScene],
     music = input.listener.music,
     record = current();
-  const height = scene.fixed ? scene.height : Math.min(scene.height, saved.get("height." + scene.id) || scene.height);
+  const height = scene.fixed ? scene.height : Math.min(scene.height, lowered(scene) || scene.height);
   stopScene();
   const canvas = Object.assign(document.createElement("canvas"), {
     className: "fill",
@@ -227,16 +237,42 @@ function show() {
     signal: input.listener,
     palette: record?.palette || HOUSE,
     record,
+    saved,
   });
   live = { scene, run, canvas, height, slow: 0, warm: 3 };
-  if (music) run.settle?.(pictured());
+  if (music) needle ? run.drop?.(pictured()) : run.settle?.(pictured());
   dress();
 }
 
+const crew = director(scenes);
+
+// Down, change, and up again: two visuals at once would be too much for a Pi.
+let changing = null;
+function goTo(id, seconds, needle = false) {
+  wantScene = scenes.findIndex((s) => s.id === id);
+  crew.changed(id);
+  clearTimeout(changing);
+  $("scene").style.transition = `opacity ${seconds}s`;
+  $("scene").style.opacity = 0;
+  changing = setTimeout(() => {
+    changing = null;
+    if (live) show(needle);
+    $("scene").style.opacity = 1;
+  }, seconds * 1000);
+}
+
+function direct() {
+  const l = input.listener;
+  if (!directing || changing || menu.open || !l.music) return;
+  const quiet = l.env(0).pad < 0.25;
+  const to = crew.tick({ current: live.scene.id, energy: l.energy, quiet, busy: live.run.busy?.() });
+  if (to) goTo(to, 0.9);
+}
+
 function changeScene(by) {
-  wantScene = (wantScene + by + scenes.length) % scenes.length;
+  goTo(scenes[(wantScene + by + scenes.length) % scenes.length].id, 0.25);
+  crew.hold();
   saved.set("scene", scenes[wantScene].id);
-  show();
   tip(scenes[wantScene].name, 1800);
 }
 
@@ -245,10 +281,10 @@ function keepSmooth() {
   if (live.scene.fixed || document.hidden) return;
   if (live.warm-- > 0) return;
   live.slow = fps < 42 ? live.slow + 1 : 0;
-  if (live.slow < 3 || live.height <= 540) return;
-  const height = live.height > 720 ? 720 : 540;
-  saved.set("height." + live.scene.id, height);
-  if (live.scene.id === "record")
+  if (live.slow < 6 || live.height <= 540) return;
+  const height = [900, 720, 540].find((h) => h < live.height);
+  saved.set("height." + live.scene.id, { version, height });
+  if (live.scene.resizes)
     (Object.assign(live, { height, slow: 0, warm: 3 }),
       (live.canvas.height = height),
       (live.canvas.width = (height * 16) / 9));
@@ -259,7 +295,8 @@ let wasMusic = false,
   last = 0,
   frames = 0,
   since = 0,
-  quietSince = 0;
+  quietSince = 0,
+  gaps = 0;
 function frame(now) {
   requestAnimationFrame(frame);
   if (!live) return void (last = 0);
@@ -272,7 +309,9 @@ function frame(now) {
       $("tip").classList.remove("on");
       named = null;
       dress();
-      live.run.drop?.(pictured());
+      const first = crew.side();
+      if (directing && live.scene.id !== first) goTo(first, 0.5, true);
+      else live.run.drop?.(pictured());
       if (naming.allowed == null && !input.demo)
         tip("Name your records? Short clips go to Shazam and are never kept.  OK: yes   Back: no", 1e9);
     } else {
@@ -282,6 +321,12 @@ function frame(now) {
     }
   }
   follower?.tick();
+  // Without names, the pause between songs is the clue.
+  if (listener.gaps !== gaps) {
+    gaps = listener.gaps;
+    crew.song();
+  }
+  direct();
   const line = words.show(follower?.position() ?? null, wantLyrics && !live.run.lyric && !live.run.busy?.());
   live.run.lyric?.(wantLyrics ? line : "");
   $("card").classList.toggle(
@@ -411,6 +456,7 @@ async function listen({ demo = false, learn = false, mic = saved.get("mic") } = 
 function begin() {
   $("screen").hidden = true;
   wasMusic = false;
+  gaps = input.listener.gaps;
   startNaming();
   show();
   if (!input.listener.music) tip(input.demo ? "Pretend record. It starts in a moment." : "Drop the needle.", 6000);
@@ -438,7 +484,13 @@ navigator.mediaDevices?.addEventListener("devicechange", () => {
 
 const onOff = (v) => (v ? "On" : "Off");
 const menu = makeMenu($("menu"), () => [
-  { name: "Scene", value: scenes[wantScene].name, change: changeScene },
+  { name: "Visual", value: scenes[wantScene].name, change: changeScene },
+  ...(live?.run.options?.() || []),
+  {
+    name: "Change by itself",
+    value: directing && crew.held ? "From the next side" : onOff(directing),
+    change: () => saved.set("directing", (directing = !directing)),
+  },
   follower
     ? {
         name: "Album",

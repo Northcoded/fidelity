@@ -34,6 +34,7 @@ On the Pi, `fidelity status` shows what's running and what it hears. `fidelity l
 | `app/js/palette.js` | Colours from a cover |
 | `app/js/names.js` | Follows the record: when to ask what is playing, and what to believe |
 | `app/js/lyrics.js`, `menu.js` | What their names say |
+| `app/js/director.js` | Decides when the visual changes by itself, and to what |
 | `app/js/scenes/` | The visuals |
 | `server.py` | Serves the app on localhost, here and on the Pi |
 | `box/names.py`, `shazam.py` | Permission, and one answer per clip |
@@ -72,6 +73,12 @@ export default {
 
 `create` receives `{ stage, canvas, signal, palette, record }`. The canvas always fills the screen, so draw relative to its size. For ordinary page elements, add them to `stage`, which is 1920 × 1080 on every screen.
 
-A scene may also return `drop(record)`, called when the needle drops; `end()`, when the side ends; `settle(record)`, when it's opened while music is already playing; `track(title)`, when the next song on the record begins; and `dispose()`, to let go of anything it holds. While `busy()` returns true, lyrics stay out of its way. A scene that has `lyric(text)` gets the current line to show itself.
+A scene may also return `drop(record)`, called when the needle drops; `end()`, when the side ends; `settle(record)`, when it's opened while music is already playing; `track(title)`, when the next song on the record begins; and `dispose()`, to let go of anything it holds. While `busy()` returns true, lyrics stay out of its way. A scene that has `lyric(text)` gets the current line to show itself. `options()` adds rows to the menu, as `[{ name, value, change(by) }]`.
+
+Set `energy` between 0 (calm) and 1 (lively) so the director knows when the scene suits the music. Set `resizes: true` if the scene copes with its canvas changing size while it runs; otherwise it's started again when the host lowers the resolution.
+
+## Keeping it fast
+
+Pixels cost the most on a Pi 4, so avoid anything that covers the screen twice. A CSS blend or filter over a full-screen canvas does; put the same maths at the end of the shader, as `tinted()` in `acid.js` does. The host lowers the resolution (1080, 900, 720, 540) only after six slow seconds in a row, and tries full size again with each new version. `fidelity status` shows the frame rate and height on the Pi.
 
 `signal` is documented at the top of `listener.js`.
