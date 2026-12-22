@@ -79,8 +79,8 @@ def server_answers(version, seconds=15):
     return False
 
 
-def activate(version):
-    """Point at a release in one step, and restart the server only if the server itself changed."""
+def activate(version, restart=False):
+    """Point at a release in one step, and restart the server if asked to or if the server itself changed."""
     old = CURRENT.resolve() if CURRENT.is_symlink() else None
     fresh = BASE / "current.new"
     fresh.unlink(missing_ok=True)
@@ -91,7 +91,7 @@ def activate(version):
     if not old:
         setup()  # first time: the services have to exist before they can start
     new = RELEASES / version / "server.py"
-    if not old or not (old / "server.py").exists() or (old / "server.py").read_bytes() != new.read_bytes():
+    if restart or not old or not (old / "server.py").exists() or (old / "server.py").read_bytes() != new.read_bytes():
         systemctl("restart", "fidelity-web.service")
 
 
@@ -103,8 +103,8 @@ def go_back(why):
         return False
     say(f"{why} Going back to {good[:8]}.")
     save("state.json", {**state, "bad": [*state.get("bad", [])[-19:], bad], "why": why})
-    activate(good)
-    systemctl("restart", "fidelity-web.service")
+    activate(good, restart=True)
+    server_answers(good)
     systemctl("try-restart", "fidelity-tv.service")  # the broken page may be past reloading itself
     return True
 
