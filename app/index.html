@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <meta name="version" content="__VERSION__" />
+    <title>Fidelity</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script>
+      // If a new version can't start, say so. The Pi then goes back to the last one that worked.
+      window.booted = false;
+      window.reportFailure = function (why) {
+        if (window.booted || window.failed) return;
+        window.failed = true;
+        fetch("/api/heartbeat", {
+          method: "POST",
+          body: JSON.stringify({ version: document.querySelector("meta[name=version]").content, ok: false, error: String(why) }),
+        });
+      };
+      addEventListener("error", (e) => reportFailure(e.message || "Could not load " + (e.target.src || e.target.href)), true);
+      addEventListener("unhandledrejection", (e) => reportFailure(e.reason));
+      // Waiting for someone to allow the microphone is not a failure.
+      setTimeout(() => window.waiting || reportFailure("Did not start within 25 seconds"), 25000);
+    </script>
+  </head>
+  <body>
+    <div id="stage">
+      <div id="scene"></div>
+      <div id="details" hidden></div>
+      <div id="tip"></div>
+      <main id="screen"></main>
+    </div>
+    <script src="/vendor/butterchurn.min.js"></script>
+    <script type="module" src="/js/main.js"></script>
+  </body>
+</html>

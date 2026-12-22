@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Runs Fidelity on the Pi and keeps it up to date.
+
+  fidelity status       what is running, and how well
+  fidelity update       check for a new version now
+  fidelity rollback     go back to the last version that worked
+  fidelity restart      restart Fidelity on the TV
+  fidelity logs         follow the logs
+  fidelity uninstall    remove it (your covers stay)
+
+A new version is unpacked beside the old one and switched to in one step. The page reloads when the
+record ends, and has to report in before the version counts as good. If it doesn't, the old one comes back.
+"""
+import fcntl
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.request
+from pathlib import Path
+
+HOME = Path.home()
+BASE = HOME / ".local/share/fidelity"
+COVERS = HOME / "fidelity-covers"
+UNITS = HOME / ".config/systemd/user"
+AUTOSTART = HOME / ".config/autostart/fidelity.desktop"
+COMMAND = HOME / ".local/bin/fidelity"
+REPO, RELEASES, CURRENT, STATE = BASE / "repo.git", BASE / "releases", BASE / "current", BASE / "state"
+SOURCE = os.environ.get("FIDELITY_SOURCE", "https://github.com/Northcoded/fidelity.git")
+BRANCH = os.environ.get("FIDELITY_BRANCH", "main")
+PORT = int(os.environ.get("FIDELITY_PORT", "8080"))
+PATIENCE = 180  # seconds a page may stay silent before the version is blamed
+
+
+def run(*command, **options):
+    return subprocess.run(command, check=True, text=True, capture_output=True, **options).stdout.strip()
+
+
+def systemctl(*command):
+    return subprocess.run(["systemctl", "--user", *command], text=True, capture_output=True)
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def load(name):
+    try:
+        return json.loads((STATE / name).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save(name, value):
+    STATE.mkdir(parents=True, exist_ok=True)
+    fresh = STATE / (name + ".new")
+    fresh.write_text(json.dumps(value, indent=1))
+    os.replace(fresh, STATE / name)
+
+
+def current():
+    return CURRENT.resolve().name if CURRENT.is_symlink() else None
+
+
+def server_answers(version, seconds=15):
+    until = time.time() + seconds
+    while time.time() < until:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/version", timeout=2) as reply:
+                if json.load(reply)["version"] == version:
+                    return True
+        except (OSError, ValueError, KeyError):
+            pass
+        time.sleep(0.5)
+    return False
+
+
+def activate(version):
+    """Point at a release in one step, and restart the server only if the server itself changed."""
+    old = CURRENT.resolve() if CURRENT.is_symlink() else None
+    fresh = BASE / "current.new"
+    fresh.unlink(missing_ok=True)
+    fresh.symlink_to(Path("releases") / version)
+    os.replace(fresh, CURRENT)
+    state = load("state.json")
+    save("state.json", {**state, "activated": time.time()})
+    if not old:
+        setup()  # first time: the services have to exist before they can start
+    new = RELEASES / version / "server.py"
+    if not old or not (old / "server.py").exists() or (old / "server.py").read_bytes() != new.read_bytes():
+        systemctl("restart", "fidelity-web.service")
+
+
+def go_back(why):
+    state, bad = load("state.json"), current()
+    good = state.get("good")
+    if not good or good == bad or not (RELEASES / good).is_dir():
+        say(f"{why} There is no earlier version to go back to.")
+        return False
+    say(f"{why} Going back to {good[:8]}.")
+    save("state.json", {**state, "bad": [*state.get("bad", [])[-19:], bad], "why": why})
+    activate(good)
+    systemctl("restart", "fidelity-web.service")
+    systemctl("try-restart", "fidelity-tv.service")  # the broken page may be past reloading itself
+    return True
+
+
+def judge():
+    """Has the running version proved itself?"""
+    state, version = load("state.json"), current()
+    if not version or version == state.get("good"):
+        return
+    page, since = load("heartbeat.json"), state.get("activated", 0)
+    if page.get("version") == version and page.get("time", 0) >= since:
+        if page.get("ok"):
+            save("state.json", {**state, "good": version})
+            say(f"{version[:8]} works.")
+            setup()
+            tidy()
+        else:
+            go_back(f"{version[:8]} failed: {page.get('error')}.")
+        return
+    if not server_answers(version, 5):
+        go_back(f"{version[:8]} doesn't start.")
+        return
+    silent = time.time() - max(page.get("time", 0), since)
+    if silent > PATIENCE and systemctl("is-active", "--quiet", "fidelity-tv.service").returncode == 0:
+        go_back(f"{version[:8]} never appeared on the TV.")
+
+
+def tidy(keep=3):
+    wanted = {current(), load("state.json").get("good")}
+    old = sorted((r for r in RELEASES.iterdir() if r.name not in wanted), key=lambda r: r.stat().st_mtime, reverse=True)
+    for release in old[keep - 1 :]:
+        shutil.rmtree(release, ignore_errors=True)
+
+
+def unpack(archive, version):
+    """Unpack next to the others, check it, and only then give it its name."""
+    RELEASES.mkdir(parents=True, exist_ok=True)
+    fresh = RELEASES / f".{version}"
+    shutil.rmtree(fresh, ignore_errors=True)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(fresh, filter="data") if hasattr(tarfile, "data_filter") else tar.extractall(fresh)
+    for needed in ("server.py", "app/index.html", "app/js/main.js", "pi/fidelity.py"):
+        if not (fresh / needed).is_file():
+            raise RuntimeError(f"{needed} is missing")
+    for script in ("server.py", "pi/fidelity.py"):
+        compile((fresh / script).read_text(), script, "exec")
+    (fresh / "VERSION").write_text(version + "\n")
+    shutil.rmtree(RELEASES / version, ignore_errors=True)
+    fresh.rename(RELEASES / version)
+
+
+def update():
+    if (STATE / "preview").exists():
+        if time.time() - (STATE / "preview").stat().st_mtime < 12 * 3600:
+            return say("Showing someone's work in progress. Updates wait until ./dev tv is stopped.")
+        return preview_stop()
+    judge()
+    if not REPO.is_dir():
+        run("git", "init", "-q", "--bare", str(REPO))
+    git = ["git", "-C", str(REPO)]
+    run(*git, "fetch", "-q", "--depth", "1", SOURCE, BRANCH, timeout=120)
+    version = run(*git, "rev-parse", "FETCH_HEAD")
+    state = load("state.json")
+    if version == current() or version in state.get("bad", []):
+        return
+    archive = subprocess.run([*git, "archive", "--format=tar", version], check=True, capture_output=True).stdout
+    try:
+        unpack(archive, version)
+    except (RuntimeError, SyntaxError, tarfile.TarError) as problem:
+        save("state.json", {**state, "bad": [*state.get("bad", [])[-19:], version], "why": str(problem)})
+        return say(f"Skipped {version[:8]}: {problem}")
+    activate(version)
+    say(f"Now on {version[:8]}. The TV changes over when the music stops.")
+    if not server_answers(version):
+        go_back(f"{version[:8]} doesn't start.")
+
+
+# ---------- ./dev tv: your unsaved-to-git work, straight onto the TV
+
+
+def preview():
+    version = f"preview-{int(time.time() * 1000)}"
+    unpack(sys.stdin.buffer.read(), version)
+    STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / "preview").touch()
+    before = current()
+    activate(version)
+    if before and before.startswith("preview-"):
+        shutil.rmtree(RELEASES / before, ignore_errors=True)
+    if not server_answers(version):
+        sys.exit("The server didn't start with these changes. See: fidelity logs")
+
+
+def preview_stop():
+    good, was = load("state.json").get("good"), current()
+    if was and was.startswith("preview-") and good and (RELEASES / good).is_dir():
+        activate(good)
+        server_answers(good)  # let open pages hear about it while reloads are still immediate
+        shutil.rmtree(RELEASES / was, ignore_errors=True)
+    time.sleep(1)
+    (STATE / "preview").unlink(missing_ok=True)
+    say("Back to the released version.")
+
+
+# ---------- installing
+
+WEB = f"""[Unit]
+Description=Fidelity server
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/share/fidelity/current/server.py --app %h/.local/share/fidelity/current/app --covers %h/fidelity-covers --state %h/.local/share/fidelity/state --port {PORT}
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=default.target
+"""
+UPDATE = """[Unit]
+Description=Fidelity update check
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/bin/fidelity update
+"""
+TIMER = """[Unit]
+Description=Check for a new Fidelity every minute
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=60
+AccuracySec=5
+[Install]
+WantedBy=timers.target
+"""
+TV = """[Unit]
+Description=Fidelity on the TV
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/bin/fidelity tv
+Restart=on-failure
+RestartSec=3
+"""
+DESKTOP = """[Desktop Entry]
+Type=Application
+Name=Fidelity
+Exec=/usr/bin/python3 {command} tv-start
+"""
+
+
+def write(path, text, mode=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() or path.read_text() != text:
+        fresh = path.with_name(path.name + ".new")
+        fresh.write_text(text)
+        if mode:
+            fresh.chmod(mode)
+        os.replace(fresh, path)
+        return True
+
+
+def setup():
+    """This command and the services, from the release that is running. Safe to repeat."""
+    write(COMMAND, (CURRENT / "pi/fidelity.py").read_text(), 0o755)
+    units = {"fidelity-web.service": WEB, "fidelity-update.service": UPDATE, "fidelity-update.timer": TIMER, "fidelity-tv.service": TV}
+    if any([write(UNITS / name, text) for name, text in units.items()]):
+        systemctl("daemon-reload")
+    write(AUTOSTART, DESKTOP.format(command=COMMAND))
+    COVERS.mkdir(exist_ok=True)
+
+
+def install():
+    """Called by install.sh, which has already fetched this file."""
+    (STATE / "preview").unlink(missing_ok=True)
+    update()
+    if not current():
+        sys.exit("Couldn't fetch Fidelity.")
+    setup()
+    systemctl("enable", "fidelity-web.service", "fidelity-update.timer")
+    systemctl("restart", "fidelity-web.service", "fidelity-update.timer")
+    if not server_answers(current()):
+        sys.exit("The server didn't start. See: journalctl --user -u fidelity-web")
+    say(f"Fidelity {current()[:8]} is running.")
+
+
+def tv_start():
+    """Run by the desktop when it starts: hand its display to the service."""
+    systemctl("import-environment", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP")
+    systemctl("restart", "fidelity-tv.service")
+
+
+def tv():
+    browser = next(filter(None, map(shutil.which, ("chromium", "chromium-browser"))), None)
+    if not browser:
+        sys.exit("Chromium isn't installed.")
+    server_answers(current() or "", 30)
+    os.execv(browser, [browser, "--kiosk", "--no-first-run", "--noerrdialogs", "--disable-session-crashed-bubble", "--password-store=basic",
+        "--autoplay-policy=no-user-gesture-required", f"--user-data-dir={BASE / 'chromium'}", f"http://localhost:{PORT}/?listen"])  # fmt: skip
+
+
+def status():
+    state, page = load("state.json"), load("heartbeat.json")
+    version = current() or "nothing"
+    seen = time.time() - page.get("time", 0)
+    say(f"Version   {version if version.startswith('preview') else version[:8]}{' (proven)' if version == state.get('good') else ''}")
+    if state.get("bad"):
+        say(f"Skipped   {state['bad'][-1][:8]}: {state.get('why')}")
+    if seen > 60:
+        return say("TV        not showing Fidelity")
+    say(f"TV        {page.get('fps')} fps, {page.get('scene')} at {page.get('height')}p")
+    say(f"Listening {page.get('mic') or 'no microphone'}: {'music' if page.get('music') else 'quiet'}, sound {page.get('sound')} dB, room {page.get('room')} dB, {page.get('bpm') or 'no'} BPM")
+    if page.get("waiting"):
+        say(f"Next      {page['waiting'][:8]}, when the music stops")
+
+
+def uninstall():
+    systemctl("disable", "--now", "fidelity-update.timer", "fidelity-tv.service", "fidelity-web.service")
+    for name in ("fidelity-web.service", "fidelity-update.service", "fidelity-update.timer", "fidelity-tv.service"):
+        (UNITS / name).unlink(missing_ok=True)
+    systemctl("daemon-reload")
+    for path in (AUTOSTART, COMMAND):
+        path.unlink(missing_ok=True)
+    shutil.rmtree(BASE, ignore_errors=True)
+    say(f"Removed. Your covers are still in {COVERS}.")
+
+
+def rollback():
+    state = load("state.json")
+    if current() != state.get("good"):
+        return go_back("Asked to go back.")
+    earlier = sorted((r for r in RELEASES.iterdir() if r.name != current() and not r.name.startswith((".", "preview")) and r.name not in state.get("bad", [])), key=lambda r: r.stat().st_mtime)
+    if not earlier:
+        sys.exit("There is no earlier version here.")
+    save("state.json", {**state, "good": earlier[-1].name})
+    go_back("Asked to go back.")
+
+
+def main():
+    command = sys.argv[1] if len(sys.argv) > 1 else ""
+    if command == "tv":
+        return tv()
+    if command == "logs":
+        os.execvp("journalctl", ["journalctl", "--user", "-f", "-n", "50", "-u", "fidelity-web", "-u", "fidelity-update", "-u", "fidelity-tv"])
+    if command == "restart":
+        systemctl("restart", "fidelity-web.service")
+        return systemctl("restart", "fidelity-tv.service")
+    if command == "status":
+        return status()
+    if command == "tv-start":
+        return tv_start()
+    changes = {"update": update, "install": install, "rollback": rollback, "preview": preview, "preview-stop": preview_stop, "uninstall": uninstall}
+    if command not in changes:
+        return say(__doc__)
+    BASE.mkdir(parents=True, exist_ok=True)
+    with open(BASE.parent / ".fidelity.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # one change at a time
+        try:
+            changes[command]()
+        except subprocess.TimeoutExpired:
+            sys.exit("GitHub took too long to answer. Will try again.")
+        except subprocess.CalledProcessError as problem:
+            sys.exit(f"{' '.join(map(str, problem.cmd[:1]))}: {str(problem.stderr).strip()}")
+
+
+if __name__ == "__main__":
+    main()

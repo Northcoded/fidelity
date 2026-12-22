@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Work on Fidelity.
+
+  ./dev                 run it here; the browser reloads when you save
+  ./dev demo            the same, with a pretend record instead of a microphone
+  ./dev tv [user@pi]    show your work on the TV; it reloads when you save. Ctrl+C puts the release back
+  ./dev covers [user@pi]  copy your covers folder to the Pi
+  ./dev check           run the tests
+
+The Pi's address is remembered, so you only type it once. Needs Python 3.9 or newer, nothing else.
+"""
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import webbrowser
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+sys.dont_write_bytecode = True
+from server import fingerprint, serve  # noqa: E402
+
+DATA, COVERS, PI = ROOT / "data", ROOT / "data/covers", ROOT / "data/pi"
+SHIPPED = ("app", "pi", "server.py")
+SSH = ["ssh", "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/fidelity-%C", "-o", "ControlPersist=120", "-o", "ConnectTimeout=8"]
+REMOTE = "python3 ~/.local/bin/fidelity"
+
+
+def here(demo=False):
+    COVERS.mkdir(parents=True, exist_ok=True)
+    for port in range(8080, 8100):
+        try:
+            server = serve(ROOT / "app", COVERS, DATA / "state", port, dev=True)
+            break
+        except OSError:
+            continue
+    else:
+        sys.exit("Ports 8080 to 8099 are all in use.")
+    address = f"http://localhost:{port}/{'?demo' if demo else ''}"
+    print(f"Fidelity is at {address}\nCovers go in {COVERS.relative_to(ROOT)}, named like: Artist - Album (Year).jpg\nCtrl+C to stop.")
+    if not os.environ.get("NO_BROWSER"):
+        webbrowser.open(address)
+    server.serve_forever()
+
+
+def the_pi(given):
+    if given:
+        DATA.mkdir(exist_ok=True)
+        PI.write_text(given + "\n")
+        return given
+    if PI.exists():
+        return PI.read_text().strip()
+    sys.exit("Which Pi? Say it once, for example:  ./dev tv pi@raspberrypi.local")
+
+
+def pack(paths, root):
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for path in paths:
+            tar.add(root / path, arcname=path, filter=lambda f: None if "__pycache__" in f.name else f)
+    return out.getvalue()
+
+
+def ssh(pi, command, **options):
+    return subprocess.run([*SSH, pi, command], **options)
+
+
+def work_state():
+    return "".join(fingerprint(ROOT / p) if (ROOT / p).is_dir() else str((ROOT / p).stat().st_mtime_ns) for p in SHIPPED)
+
+
+def tv(given):
+    pi, shown = the_pi(given), None
+    if ssh(pi, "test -x ~/.local/bin/fidelity").returncode:
+        sys.exit(f"Couldn't find Fidelity on {pi}. Check the address, or install it there first (see README).")
+    try:
+        while True:
+            state = work_state()
+            if state != shown:
+                started = time.time()
+                if ssh(pi, f"{REMOTE} preview", input=pack(SHIPPED, ROOT)).returncode == 0:
+                    print(f"{time.strftime('%H:%M:%S')}  on the TV ({time.time() - started:.1f} s)", flush=True)
+                shown = state
+            time.sleep(0.3)
+    finally:
+        print("\nPutting the released version back...", flush=True)
+        ssh(pi, f"{REMOTE} preview-stop")
+
+
+def covers(given):
+    pi = the_pi(given)
+    files = [f.name for f in COVERS.iterdir() if f.is_file() and not f.name.startswith(".")] if COVERS.is_dir() else []
+    if not files:
+        sys.exit(f"No covers in {COVERS} yet.")
+    if ssh(pi, "mkdir -p ~/fidelity-covers && tar -x -C ~/fidelity-covers", input=pack(files, COVERS)).returncode == 0:
+        print(f"{len(files)} covers are on the Pi.")
+
+
+def check():
+    ok = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], cwd=ROOT).returncode == 0
+    if shutil.which("node"):
+        ok &= subprocess.run(["node", "--test", *map(str, sorted((ROOT / "tests").glob("*.test.mjs")))], cwd=ROOT).returncode == 0
+    else:
+        print("Node.js isn't installed, so the listening tests were skipped. They still run on GitHub.")
+    sys.exit(not ok)
+
+
+command, given = (sys.argv[1:] + [None, None])[:2]
+try:
+    if command in (None, "demo"):
+        here(command == "demo")
+    elif command in ("tv", "covers"):
+        globals()[command](given)
+    elif command == "check":
+        check()
+    else:
+        print(__doc__)
+except KeyboardInterrupt:
+    print()
