@@ -1,0 +1,195 @@
+"""Runs the real updater, server and ./dev against a pretend Pi: a temporary home folder, a local
+git repository in place of GitHub, and stand-ins for systemctl and ssh."""
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import server  # noqa: E402
+
+SYSTEMCTL = """#!{python}
+import os, re, signal, subprocess, sys
+from pathlib import Path
+home = Path(os.environ["HOME"]); pid = home / "web.pid"; args = [a for a in sys.argv[1:] if not a.startswith("-")]
+if args[0] == "is-active": sys.exit(0 if (home / "tv-on").exists() else 3)
+if args[0] == "try-restart": (home / "tv-restarted").touch()
+if args[0] == "restart" and "fidelity-web.service" in args:
+    unit = home / ".config/systemd/user/fidelity-web.service"
+    if pid.exists():
+        try: os.killpg(int(pid.read_text()), signal.SIGKILL)
+        except ProcessLookupError: pass
+    if unit.exists():
+        line = re.search("ExecStart=(.*)", unit.read_text())[1].replace("%h", str(home)).replace("/usr/bin/python3", sys.executable)
+        p = subprocess.Popen(line.split(), start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pid.write_text(str(p.pid))
+"""
+SSH = """#!/bin/sh
+exec sh -c "$(for last; do :; done; echo "$last")"
+"""
+
+
+class PretendPi(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home, True)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        tools, self.github = self.home / "tools", self.home / "github"
+        tools.mkdir()
+        for name, text in {"systemctl": SYSTEMCTL.replace("{python}", sys.executable), "ssh": SSH}.items():
+            (tools / name).write_text(text)
+            (tools / name).chmod(0o755)
+        self.env = {**os.environ, "HOME": str(self.home), "PATH": f"{tools}:{os.environ['PATH']}", "FIDELITY_SOURCE": str(self.github), "FIDELITY_PORT": str(self.port),
+                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}  # fmt: skip
+        self.github.mkdir()
+        for name in ("app", "pi"):
+            shutil.copytree(ROOT / name, self.github / name)
+        shutil.copy(ROOT / "server.py", self.github)
+        self.git("init", "-q", "-b", "main")
+        self.addCleanup(self.stop)
+        self.first = self.release()
+        self.fidelity("install", script=self.github / "pi/fidelity.py")
+
+    def stop(self):
+        if (self.home / "web.pid").exists():
+            try:
+                os.killpg(int((self.home / "web.pid").read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def git(self, *command):
+        return subprocess.run(["git", *command], cwd=self.github, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def release(self, **files):
+        for name, text in files.items():
+            (self.github / name.replace("__", "/").replace("_dot_", ".")).write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "release")
+        return self.git("rev-parse", "HEAD")
+
+    def fidelity(self, *command, script=None):
+        done = subprocess.run([sys.executable, str(script or self.home / ".local/bin/fidelity"), *command], env=self.env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done.stdout
+
+    def get(self, path, **headers):
+        with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", headers=headers), timeout=5) as r:
+            return r.read().decode()
+
+    def running(self):
+        return json.loads(self.get("/api/version"))["version"]
+
+    def page_says(self, version, **report):
+        body = json.dumps({"version": version, **report}).encode()
+        urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/heartbeat", data=body, timeout=5).read()
+
+    def test_a_good_release_is_kept(self):
+        self.assertEqual(self.running(), self.first)
+        self.assertIn(f'content="{self.first}"', self.get("/"))
+        self.page_says(self.first, ok=True)
+        second = self.release()
+        self.fidelity("update")
+        time.sleep(2.5)
+        self.assertEqual(self.running(), second)
+        self.page_says(second, ok=True, fps=60)
+        self.assertIn("works", self.fidelity("update"))
+        self.assertIn("proven", self.fidelity("status"))
+
+    def test_a_page_that_crashes_is_rolled_back_and_not_tried_again(self):
+        self.page_says(self.first, ok=True)
+        self.release()
+        self.fidelity("update")
+        self.page_says(self.git("rev-parse", "HEAD"), ok=False, error="boom")
+        self.assertIn("Going back", self.fidelity("update"))
+        self.assertEqual(self.running(), self.first)
+        self.assertTrue((self.home / "tv-restarted").exists())
+        self.fidelity("update")
+        self.assertEqual(self.running(), self.first)
+        fixed = self.release()
+        self.fidelity("update")
+        time.sleep(2.5)
+        self.assertEqual(self.running(), fixed)
+
+    def test_a_server_that_will_not_start_is_rolled_back(self):
+        self.page_says(self.first, ok=True)
+        self.release(server_dot_py="raise SystemExit(1)\n")
+        self.assertIn("doesn't start", self.fidelity("update"))
+        self.assertEqual(self.running(), self.first)
+
+    def test_an_incomplete_release_is_never_used(self):
+        (self.github / "app/index.html").unlink()
+        self.release()
+        self.assertIn("missing", self.fidelity("update"))
+        self.assertEqual(self.running(), self.first)
+
+    def test_a_silent_tv_is_only_blamed_when_it_is_on(self):
+        self.page_says(self.first, ok=True)
+        second = self.release()
+        self.fidelity("update")
+        state = self.home / ".local/share/fidelity/state"
+        for name, key in (("state.json", "activated"), ("heartbeat.json", "time")):
+            value = json.loads((state / name).read_text())
+            (state / name).write_text(json.dumps({**value, key: time.time() - 600}))
+        self.fidelity("update")
+        self.assertEqual((self.home / ".local/share/fidelity/current").resolve().name, second)
+        (self.home / "tv-on").touch()
+        self.assertIn("never appeared", self.fidelity("update"))
+        self.assertEqual(self.running(), self.first)
+
+    def test_dev_tv_shows_work_and_puts_the_release_back(self):
+        self.page_says(self.first, ok=True)
+        self.fidelity("update")
+        work = self.home / "work"
+        work.mkdir()
+        for name in ("app", "pi"):
+            shutil.copytree(ROOT / name, work / name)
+        for name in ("server.py", "dev"):
+            shutil.copy(ROOT / name, work)
+        dev = subprocess.Popen([sys.executable, str(work / "dev"), "tv", "pi@pretend"], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(dev.kill)
+        self.assertIn("on the TV", dev.stdout.readline())
+        time.sleep(1)
+        self.assertTrue(self.running().startswith("preview-"))
+        (work / "app/style.css").write_text("/* changed */")
+        self.assertIn("on the TV", dev.stdout.readline())
+        self.assertEqual(self.get("/style.css"), "/* changed */")
+        self.release()
+        self.assertIn("work in progress", self.fidelity("update"))
+        dev.send_signal(signal.SIGINT)
+        self.assertIn("Back to the released version", dev.communicate(timeout=30)[0])
+        self.assertEqual(self.running(), self.first)
+
+    def test_the_server_keeps_to_itself(self):
+        for path, headers in (("/../server.py", {}), ("/%2e%2e/server.py", {}), ("/covers/../state/state.json", {}), ("/", {"Host": "evil.example"})):
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                self.get(path, **headers)
+            self.assertIn(refused.exception.code, (403, 404))
+
+    def test_uninstall_leaves_the_covers(self):
+        (self.home / "fidelity-covers/a.jpg").touch()
+        self.fidelity("uninstall")
+        self.assertFalse((self.home / ".local/share/fidelity").exists())
+        self.assertTrue((self.home / "fidelity-covers/a.jpg").exists())
+
+
+class CoverNames(unittest.TestCase):
+    def test_names(self):
+        self.assertEqual(server.read_name("Geese - 3D Country (2023)"), {"artist": "Geese", "album": "3D Country", "year": "2023"})
+        self.assertEqual(server.read_name("Jay-Z - 4-44"), {"artist": "Jay-Z", "album": "4-44", "year": ""})
+        self.assertEqual(server.read_name("Untitled"), {"artist": "", "album": "Untitled", "year": ""})
+
+
+if __name__ == "__main__":
+    unittest.main()

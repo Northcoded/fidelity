@@ -2,14 +2,46 @@
 
 An immersive, audio-reactive listening experience for your records.
 
-Fidelity is a planned self-hosted listening companion that turns music captured through a microphone into fullscreen visuals, with authentic album artwork, track reveals and genre-aware visual themes. The target is a standalone Raspberry Pi connected to a television, with optional Cratedigger integration.
+Fidelity is a self-hosted listening companion. A Raspberry Pi with a microphone listens to your records and fills the television with visuals that follow the music, coloured by the album's cover. It doesn't play or control music, and it never records what it hears.
 
 ## Project status
 
-Early design and planning. The application is not yet available to install.
+Early, and changing quickly. It follows live music, finds the beat, and notices when the needle drops and when a side ends. It can't recognise records yet: you choose the cover.
 
+## Put it on a Raspberry Pi
+
+You need a Raspberry Pi 4 with Raspberry Pi OS (the version with a desktop), a USB microphone and a TV. On the Pi:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Northcoded/fidelity/main/pi/install.sh | bash
+```
+
+It starts with the Pi and keeps itself up to date. Add covers to `~/fidelity-covers`, named `Artist - Album (Year).jpg`.
+
+| Remote or keyboard | |
+|---|---|
+| Left, Right | Change the visual |
+| Up, Down | Choose the record |
+| Enter | Show or hide details |
+| Back, Escape | Start screen |
+
+To remove it, run `fidelity uninstall`. Your covers stay.
+
+## Try it on your computer
+
+```bash
+git clone https://github.com/Northcoded/fidelity
+cd fidelity
+./dev demo
+```
+
+## More
+
+- [Working on Fidelity](docs/DEVELOPMENT.md)
 - [Visual identity and experience specification](docs/VISUAL-IDENTITY.md)
 - [Development backlog](BACKLOG.md)
+
+Fidelity includes [Butterchurn](https://github.com/jberg/butterchurn) (MIT) and the Archivo and Doto typefaces (OFL). Their licences are beside them in `app/`.
 
 ---
 

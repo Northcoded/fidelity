@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Serves Fidelity to the browser next to it. Python's standard library only, on your computer and on the Pi.
+
+  /                 the app, stamped with its version
+  /covers/...       your album covers (never part of this repository)
+  /api/records      what the covers folder holds
+  /api/events       tells open pages about new versions and new covers
+  /api/heartbeat    pages say they are alive; the Pi's updater reads this
+"""
+import argparse
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import quote, unquote, urlsplit
+
+PICTURES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"}
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("font/woff2", ".woff2")
+mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("image/avif", ".avif")
+
+
+def fingerprint(folder):
+    """Changes whenever anything in the folder does."""
+    seen = hashlib.sha1()
+    for path in sorted(folder.rglob("*")):
+        try:
+            if path.is_file():
+                info = path.stat()
+                seen.update(f"{path.relative_to(folder)}|{info.st_mtime_ns}|{info.st_size}\n".encode())
+        except OSError:
+            pass  # saved or removed while we were looking
+    return seen.hexdigest()[:12]
+
+
+def app_version(app):
+    """A release carries its commit in VERSION. A working copy is known by its contents."""
+    try:
+        return (app.resolve().parent / "VERSION").read_text().strip()
+    except OSError:
+        return "dev-" + fingerprint(app.resolve())
+
+
+def read_name(name):
+    """'Artist - Album (Year)' -> its parts. Anything else is taken as the album."""
+    match = re.fullmatch(r"(?:(?P<artist>.+?) - )?(?P<album>.+?)(?: \((?P<year>\d{4})\))?", name.strip())
+    return {"artist": match["artist"] or "", "album": match["album"], "year": match["year"] or ""}
+
+
+def list_records(covers):
+    if not covers.is_dir():
+        return []
+    files = sorted((f for f in covers.iterdir() if f.suffix.lower() in PICTURES and not f.name.startswith(".")), key=lambda f: f.name.lower())
+    return [{**read_name(f.stem), "cover": f"/covers/{quote(f.name)}?{f.stat().st_mtime_ns}"} for f in files]
+
+
+class Watcher:
+    """Looks for changes and wakes every open page."""
+
+    def __init__(self, app, covers, state, dev):
+        self.app, self.covers, self.state, self.dev = app, covers, state, dev
+        self.changed = threading.Condition()
+        self.look()
+
+    def look(self):
+        self.version = app_version(self.app)
+        self.records = fingerprint(self.covers) if self.covers.is_dir() else ""
+
+    @property
+    def now(self):
+        """While you work, reload at once. Otherwise the page waits for the record to end."""
+        return self.dev or (self.state / "preview").exists()
+
+    def run(self):
+        while True:
+            time.sleep(0.4 if self.now else 2)
+            before = (self.version, self.records)
+            self.look()
+            if (self.version, self.records) != before:
+                with self.changed:
+                    self.changed.notify_all()
+
+
+def make_handler(app, covers, state, watcher):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def reply(self, body, kind="application/json", status=200):
+            body = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def local(self):
+            """Only answer to our own name, so another website can't reach in through the browser."""
+            host = self.headers.get("Host", "").rsplit(":", 1)[0]
+            origin = self.headers.get("Origin")
+            return host in {"localhost", "127.0.0.1"} and (not origin or urlsplit(origin).hostname in {"localhost", "127.0.0.1"})
+
+        def do_GET(self):
+            if not self.local():
+                return self.reply({"error": "Open Fidelity on localhost"}, status=403)
+            path = unquote(urlsplit(self.path).path)
+            if path == "/api/events":
+                return self.events()
+            if path == "/api/records":
+                return self.reply(list_records(covers))
+            if path == "/api/version":
+                return self.reply({"version": watcher.version})
+            if path in ("/", "/index.html"):
+                page = (app / "index.html").read_text(encoding="utf-8").replace("__VERSION__", app_version(app))
+                return self.reply(page.encode(), "text/html; charset=utf-8")
+            root, name = (covers, path[8:]) if path.startswith("/covers/") else (app, path[1:])
+            root = root.resolve()
+            try:
+                file = (root / name).resolve()
+                if not file.is_relative_to(root) or not file.is_file():
+                    raise FileNotFoundError
+                return self.reply(file.read_bytes(), mimetypes.guess_type(file.name)[0] or "application/octet-stream")
+            except (OSError, ValueError):
+                return self.reply({"error": "Not found"}, status=404)
+
+        do_HEAD = do_GET
+
+        def do_POST(self):
+            size = int(self.headers.get("Content-Length") or 0)
+            if not self.local() or self.path != "/api/heartbeat" or size > 20000:
+                self.close_connection = True
+                return self.reply({"error": "Not found"}, status=404)
+            try:
+                report = json.loads(self.rfile.read(size))
+                if not isinstance(report, dict):
+                    raise ValueError
+            except ValueError:
+                return self.reply({"error": "Not JSON"}, status=400)
+            if report.get("ok") is False:
+                print("Page failed:", report.get("error"), flush=True)
+            state.mkdir(parents=True, exist_ok=True)
+            fresh = state / f"heartbeat.{threading.get_ident()}"
+            fresh.write_text(json.dumps({**report, "time": time.time()}))
+            os.replace(fresh, state / "heartbeat.json")
+            self.reply({"ok": True})
+
+        def events(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            sent = {"version": None, "records": watcher.records}
+            try:
+                while True:
+                    if sent["version"] != watcher.version:
+                        sent["version"] = watcher.version
+                        self.wfile.write(f"event: version\ndata: {json.dumps({'version': watcher.version, 'now': watcher.now})}\n\n".encode())
+                    if sent["records"] != watcher.records:
+                        sent["records"] = watcher.records
+                        self.wfile.write(b"event: records\ndata: {}\n\n")
+                    self.wfile.write(b": still here\n\n")
+                    self.wfile.flush()
+                    with watcher.changed:
+                        watcher.changed.wait(timeout=15)
+            except OSError:
+                pass  # the page went away
+
+    return Handler
+
+
+def serve(app, covers, state, port, dev=False):
+    app, covers, state = Path(app), Path(covers), Path(state)
+    watcher = Watcher(app, covers, state, dev)
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app, covers, state, watcher))
+    server.daemon_threads = True
+    threading.Thread(target=watcher.run, daemon=True).start()
+    return server
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--app", required=True)
+    parser.add_argument("--covers", required=True)
+    parser.add_argument("--state", required=True)
+    parser.add_argument("--port", type=int, default=8080)
+    options = parser.parse_args()
+    serve(options.app, options.covers, options.state, options.port).serve_forever()

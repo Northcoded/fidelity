@@ -1,0 +1,72 @@
+# Working on Fidelity
+
+You need Python 3.9 or newer. There is nothing to install and no build step: the browser runs the files in `app/` as they are.
+
+```bash
+./dev              # run it here, with your microphone
+./dev demo         # run it here, with a pretend record
+./dev tv           # show your work on the TV as you save
+./dev covers       # copy data/covers to the Pi
+./dev check        # run the tests
+```
+
+The first time, tell it which Pi: `./dev tv pi@raspberrypi.local`. It remembers. If you're asked for a password each time you start, run `ssh-copy-id pi@raspberrypi.local` once.
+
+`./dev tv` sends your working copy, committed or not. Stopping it with Ctrl+C puts the released version back. If your computer disappears without stopping it, the Pi goes back by itself after 12 hours.
+
+## Covers
+
+Put pictures in `data/covers` here, or `~/fidelity-covers` on the Pi, named `Artist - Album (Year).jpg`. They are never committed: this repository is public and the artwork isn't ours to publish.
+
+## Releasing
+
+Merge to `main`. Each Pi looks once a minute, unpacks the new version beside the old one, and the page changes over when the record ends. The page then has to report that it's running. If it reports an error, or the server won't start, or nothing appears within three minutes while the TV is on, the Pi goes back to the last version that worked and skips the bad one. Pushing a fix is all it takes to move forward again.
+
+On the Pi, `fidelity status` shows what's running and what it hears. `fidelity logs`, `fidelity rollback` and `fidelity restart` do what they say.
+
+## How it fits together
+
+| | |
+|---|---|
+| `app/js/main.js` | The host. Runs one scene at a time, lowers its resolution if the hardware struggles, handles the remote |
+| `app/js/listener.js` | Sound in; level, spectrum, beat and music-or-quiet out |
+| `app/js/mic.js`, `demo.js` | Where the sound comes from |
+| `app/js/palette.js` | Colours from a cover |
+| `app/js/scenes/` | The visuals |
+| `server.py` | Serves the app on localhost, here and on the Pi |
+| `pi/fidelity.py` | Installs, updates and rolls back |
+
+## Adding a scene
+
+Create `app/js/scenes/pulse.js`, then add it to the list in `scenes/index.js`:
+
+```js
+import { css } from "../palette.js";
+
+export default {
+  id: "pulse",
+  name: "Pulse",
+  height: 1080, // the resolution to start at; lowered to 720 or 540 if it can't keep up
+
+  create({ canvas, signal, palette }) {
+    const c = canvas.getContext("2d");
+    return {
+      frame(t, dt) {
+        const { width, height } = canvas;
+        c.fillStyle = "#0b0b09";
+        c.fillRect(0, 0, width, height);
+        c.fillStyle = css(palette.accent);
+        c.beginPath();
+        c.arc(width / 2, height / 2, height * (0.1 + 0.3 * signal.env(0).kick), 0, 7);
+        c.fill();
+      },
+    };
+  },
+};
+```
+
+`create` receives `{ stage, canvas, signal, palette, record }`. The canvas always fills the screen, so draw relative to its size. For ordinary page elements, add them to `stage`, which is 1920 × 1080 on every screen.
+
+A scene may also return `drop(record)`, called when the needle drops; `end()`, when the side ends; `settle(record)`, when it's opened while music is already playing; and `dispose()`, to let go of anything it holds.
+
+`signal` is documented at the top of `listener.js`.
