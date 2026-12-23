@@ -4,6 +4,7 @@ Off until someone says yes, because short clips of the room go to Shazam. Clips 
 """
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -61,6 +62,8 @@ class Names:
     @property
     def python(self):
         """How to start it: (interpreter, extra environment), or None before it's installed."""
+        if importlib.util.find_spec("shazamio"):
+            return sys.executable, {}  # the container comes with it
         if not (self.home / "ready").exists():
             return None
         own = self.home / "env/bin/python"
