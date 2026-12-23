@@ -36,6 +36,8 @@ On the Pi, `fidelity status` shows what's running and what it hears. `fidelity l
 | `app/js/lyrics.js`, `menu.js` | What their names say |
 | `app/js/director.js` | Decides when the visual changes by itself, and to what |
 | `app/js/scenes/` | The visuals |
+| `app/phone/` | The remote, as a page for phones. Each visual needs a 400 x 250 picture here, named after its id |
+| `box/phones.py` | The phones' own server, the only part that answers to the network. Everything but the page itself needs the key in the code |
 | `server.py` | Serves the app on localhost, here and on the Pi |
 | `box/names.py`, `shazam.py` | Permission, and one answer per clip |
 | `box/albums.py` | From a song to the right album, its cover and lyrics |
@@ -79,6 +81,6 @@ Set `energy` between 0 (calm) and 1 (lively) so the director knows when the scen
 
 ## Keeping it fast
 
-Pixels cost the most on a Pi 4, so avoid anything that covers the screen twice. A CSS blend or filter over a full-screen canvas does; put the same maths at the end of the shader, as `tinted()` in `acid.js` does. The host lowers the resolution (1080, 900, 720, 540) only after six slow seconds in a row, and tries full size again with each new version. `fidelity status` shows the frame rate and height on the Pi.
+Pixels cost the most on a Pi 4, so avoid anything that covers the screen twice. A CSS blend or filter over a full-screen canvas does; put the same maths at the end of the shader, as `tinted()` in `acid.js` does. With a real graphics card the host draws as many lines as the screen has, up to 2160; a Pi gets the scene's own `height`. Add `?height=2160` to the address to try one. The host lowers the resolution only after six slow seconds in a row, and tries full size again with each new version. `fidelity status` shows the frame rate and height on the Pi.
 
 `signal` is documented at the top of `listener.js`.

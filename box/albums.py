@@ -182,7 +182,7 @@ class Library:
         file = self.folder / "art" / (hashlib.sha1(key.encode()).hexdigest()[:16] + ".jpg")
         if not file.exists():
             file.parent.mkdir(parents=True, exist_ok=True)
-            data = self.get(re.sub(r"/\d+x\d+(bb|cc)", r"/1000x1000\1", address))
+            data = self.get(re.sub(r"/\d+x\d+(bb|cc)", r"/2000x2000\1", address))
             fresh = file.with_suffix(f".{threading.get_ident()}")
             fresh.write_bytes(data)
             fresh.replace(file)

@@ -8,6 +8,7 @@ import { menu as makeMenu } from "./menu.js";
 import { director } from "./director.js";
 import { HOUSE, readable } from "./palette.js";
 import { loadRecords, prepare } from "./records.js";
+import { invite } from "./invite.js";
 
 const $ = (id) => document.getElementById(id);
 const version = document.querySelector("meta[name=version]").content;
@@ -55,6 +56,28 @@ function fit() {
 }
 addEventListener("resize", fit);
 fit();
+
+// How many lines to draw: as many as the screen has, up to 4K. A Pi, or a computer without a graphics chip, gets what
+// each scene was made for.
+const modest = /V3D|VideoCore|llvmpipe|SwiftShader|Mali/i.test(graphics());
+function graphics() {
+  const gl = document.createElement("canvas").getContext("webgl"),
+    more = gl?.getExtension("WEBGL_debug_renderer_info"),
+    name = gl ? String(gl.getParameter(more ? more.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : "";
+  gl?.getExtension("WEBGL_lose_context")?.loseContext();
+  return name;
+}
+function tallest(scene) {
+  if (params.has("height")) return +params.get("height");
+  if (modest) return scene.height;
+  const lines = Math.min(innerWidth / 16, innerHeight / 9) * 9 * devicePixelRatio;
+  return Math.max(720, Math.min(2160, Math.round(lines / 9) * 9));
+}
+// The window was made bigger or smaller, or went full screen.
+addEventListener("resize", () => {
+  clearTimeout(tallest.timer);
+  tallest.timer = setTimeout(() => live && !changing && live.full !== tallest(live.scene) && show(), 600);
+});
 
 function screen(title, text, actions = []) {
   const root = $("screen");
@@ -166,14 +189,17 @@ async function sing() {
 }
 
 let choosing = false;
-async function changeAlbum(by) {
+async function changeAlbum(by, pick) {
   const { song, album } = follower;
   if (!song || choosing) return;
   choosing = true;
   try {
     const others = follower.others.length ? follower.others : await source.others(song);
     if (others.length < 2) return tip("This song isn’t on any other album I can find.");
-    const next = others[(others.findIndex((o) => o.id === album.id) + by + others.length) % others.length];
+    const next = pick
+      ? others.find((o) => o.id === pick)
+      : others[(others.findIndex((o) => o.id === album.id) + by + others.length) % others.length];
+    if (!next) return;
     const right = await source.correct(song, album.id, next);
     if (follower.album !== album) return;
     follower.correct(right, others);
@@ -224,7 +250,8 @@ function show(needle = false) {
   const scene = scenes[wantScene],
     music = input.listener.music,
     record = current();
-  const height = scene.fixed ? scene.height : Math.min(scene.height, lowered(scene) || scene.height);
+  const full = tallest(scene),
+    height = scene.fixed ? full : Math.min(full, lowered(scene) || full);
   stopScene();
   const canvas = Object.assign(document.createElement("canvas"), {
     className: "fill",
@@ -240,7 +267,7 @@ function show(needle = false) {
     record,
     saved,
   });
-  live = { scene, run, canvas, height, slow: 0, warm: 3 };
+  live = { scene, run, canvas, height, full, slow: 0, warm: 3 };
   if (music) needle ? run.drop?.(pictured()) : run.settle?.(pictured());
   dress();
 }
@@ -270,8 +297,9 @@ function direct() {
   if (to) goTo(to, 0.9);
 }
 
-function changeScene(by) {
-  goTo(scenes[(wantScene + by + scenes.length) % scenes.length].id, 0.25);
+const changeScene = (by) => choose(scenes[(wantScene + by + scenes.length) % scenes.length].id);
+function choose(id) {
+  goTo(id, 0.25);
   crew.hold();
   saved.set("scene", scenes[wantScene].id);
   tip(scenes[wantScene].name, 1800);
@@ -283,7 +311,9 @@ function keepSmooth() {
   if (live.warm-- > 0) return;
   live.slow = fps < 42 ? live.slow + 1 : 0;
   if (live.slow < 6 || live.height <= 540) return;
-  const height = [900, 720, 540].find((h) => h < live.height);
+  // Pixels are what cost, so the frame rate says about how many there can be.
+  const most = live.height * Math.sqrt(fps / 50),
+    height = [1800, 1440, 1080, 900, 720].find((h) => h < live.height && h <= most) || 540;
   saved.set("height." + live.scene.id, { version, height });
   if (live.scene.resizes)
     (Object.assign(live, { height, slow: 0, warm: 3 }),
@@ -490,6 +520,7 @@ const menu = makeMenu($("menu"), () => [
   ...(live?.run.options?.() || []),
   {
     name: "Change by itself",
+    on: directing,
     value: directing && crew.held ? "From the next side" : onOff(directing),
     change: () => saved.set("directing", (directing = !directing)),
   },
@@ -505,10 +536,22 @@ const menu = makeMenu($("menu"), () => [
   {
     name: "Lyrics",
     value: onOff(wantLyrics),
+    on: wantLyrics,
     change: () => saved.set("lyrics", (wantLyrics = !wantLyrics)),
   },
-  { name: "Name my records", value: onOff(naming.allowed), change: () => askNaming(!naming.allowed) },
-  { name: "Details", value: onOff(details), change: () => (saved.set("details", (details = !details)), drawDetails()) },
+  {
+    name: "Name my records",
+    value: onOff(naming.allowed),
+    on: !!naming.allowed,
+    change: () => askNaming(!naming.allowed),
+  },
+  {
+    name: "Details",
+    value: onOff(details),
+    on: details,
+    change: () => (saved.set("details", (details = !details)), drawDetails()),
+  },
+  { name: "Phone remote", change: () => (menu.hide(), invitation.show()) },
   { name: "Start screen", change: home },
 ]);
 
@@ -522,9 +565,9 @@ function press(key) {
     else if (key === "back") home();
     return;
   }
+  if (invitation.open) return invitation.hide();
   if (menu.open) return menu.key(key);
-  const asking = naming.allowed == null && input.listener.music && !input.demo;
-  if (asking && (key === "ok" || key === "back")) return askNaming(key === "ok");
+  if (asking() && (key === "ok" || key === "back")) return askNaming(key === "ok");
   if (key === "left" || key === "right") changeScene(key === "right" ? 1 : -1);
   else if (key === "info") ((details = !details), saved.set("details", details), drawDetails());
   else if (key !== "back") menu.show();
@@ -597,6 +640,93 @@ events.addEventListener("key", (e) => {
   if (e.data === "ok" && performance.now() - lastKey < 400) return; // held down
   if (e.data === "ok") lastKey = performance.now();
   press(e.data);
+});
+
+// ---------- phones
+
+const invitation = invite($("invite"));
+let albums = null; // the records this song is on, when a phone has asked
+
+const asking = () => naming.allowed == null && Boolean(input?.listener.music) && !input.demo;
+const NOT_ON_PHONES = ["Visual", "Album", "Phone remote", "Start screen"];
+
+function whatIsOn() {
+  const look = (name) => getComputedStyle($("stage")).getPropertyValue(name).trim();
+  const r = live && current();
+  return {
+    accent: look("--accent"),
+    card: look("--card"),
+    screen: $("screen").hidden
+      ? null
+      : {
+          title: $("screen").querySelector("h1")?.textContent,
+          text: $("screen").querySelector("p")?.textContent,
+          actions: [...$("screen").querySelectorAll("button")].map((b) => b.textContent),
+        },
+    asking: Boolean(live) && asking(),
+    music: Boolean(input?.listener.music),
+    record: r && { title: r.track || r.album, artist: r.artist, album: r.album, year: r.year, cover: r.cover },
+    visual: scenes[wantScene].id,
+    visuals: scenes.map(({ id, name }) => ({ id, name })),
+    rows: live
+      ? menu
+          .rows()
+          .filter((row) => !NOT_ON_PHONES.includes(row.name))
+          .map(({ name, value, on }) => ({ name, value, on }))
+      : [],
+    named: Boolean(live && follower?.album),
+    albums: albums && follower?.song === albums.song ? { here: follower.album.id, list: albums.list } : null,
+  };
+}
+let told = "",
+  toldAt = 0;
+setInterval(() => {
+  const now = JSON.stringify(whatIsOn());
+  if (now === told && performance.now() - toldAt < 10000) return;
+  [told, toldAt] = [now, performance.now()];
+  fetch("/api/stage", { method: "POST", body: now }).catch(() => (told = ""));
+}, 250);
+
+const BUTTONS = {
+  hello() {
+    if (!invitation.open) return;
+    invitation.hide();
+    tip("Phone connected.");
+  },
+  key: ({ key }) => Object.values(KEYS).includes(key) && press(key),
+  scene({ id }) {
+    if (!live || !scenes.some((s) => s.id === id)) return;
+    choose(id);
+  },
+  row({ name, by }) {
+    if (!live || NOT_ON_PHONES.includes(name)) return;
+    menu
+      .rows()
+      .find((r) => r.name === name)
+      ?.change(by < 0 ? -1 : 1);
+    menu.draw();
+  },
+  action: ({ at }) => $("screen").hidden || $("screen").querySelectorAll("button")[at]?.click(),
+  names: ({ allowed }) => asking() && askNaming(Boolean(allowed)),
+  async albums() {
+    const song = follower?.song;
+    if (!song) return;
+    try {
+      const list = follower.others.length ? follower.others : await source.others(song);
+      albums = { song, list: list.map(({ id, album, year, picture }) => ({ id, album, year, picture })) };
+    } catch (e) {
+      tip("Couldn’t look for other albums: " + e.message);
+    }
+  },
+  async album({ id }) {
+    if (!follower?.album) return;
+    await changeAlbum(0, id);
+    albums = null;
+  },
+};
+events.addEventListener("phone", (e) => {
+  const pressed = JSON.parse(e.data);
+  BUTTONS[pressed.do]?.(pressed);
 });
 
 async function loadNaming() {

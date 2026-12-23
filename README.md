@@ -24,6 +24,8 @@ It starts with the Pi and keeps itself up to date. Covers are found for you. To 
 | Up, Down, OK | Open the menu: album, lyrics, details and more |
 | Back | Close the menu |
 
+**Your phone** can be a remote too. On the TV, choose **Phone remote** in the menu and scan the code. Pick visuals, mark favourites, or choose the right album from the couch. It works on your own network only, and only for phones that have scanned the code.
+
 **Your TV's remote** works through the HDMI cable if the TV supports HDMI-CEC, which each maker names differently: Anynet+ (Samsung), SimpLink (LG), Bravia Sync (Sony), and so on. It may need turning on in the TV's settings. USB remotes and keyboards work too.
 
 ## Run it in a container
@@ -34,9 +36,11 @@ For any computer with a browser and a microphone. [`compose.yaml`](compose.yaml)
 docker compose up -d
 ```
 
+To use a phone as a remote, set `FIDELITY_ADDRESS` to the computer's address and let port 8799 through its firewall.
+
 Then open <http://localhost:8798> **on that same computer**. Browsers only allow the microphone on `localhost` or over https, so to open it from another device, put it behind a reverse proxy with https and set `FIDELITY_NAMES` to its address. The microphone used is always the one on the device showing the page.
 
-A container has no TV remote support; use a keyboard. Your own covers go in `/data/covers`.
+A container has no TV remote support; use a phone or a keyboard. Your own covers go in `/data/covers`.
 
 ## Naming records
 
@@ -62,7 +66,7 @@ cd fidelity
 - [Visual identity and experience specification](docs/VISUAL-IDENTITY.md)
 - [Development backlog](BACKLOG.md)
 
-Fidelity includes [Butterchurn](https://github.com/jberg/butterchurn) (MIT) and the Archivo and Doto typefaces (OFL). Their licences are beside them in `app/`.
+Fidelity includes [Butterchurn](https://github.com/jberg/butterchurn) (MIT), [QR Code Generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT) and the Archivo and Doto typefaces (OFL). Their licences are beside them in `app/`.
 
 ---
 
