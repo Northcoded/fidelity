@@ -23,6 +23,9 @@ jobs:
           curl -fs localhost:8798/api/version | grep -q ${{ github.sha }}
           curl -fs localhost:8798/ | grep -q "<title>Fidelity"
           curl -fs localhost:8798/api/names | grep -q '"ready": true'
+          curl -fs localhost:8798/api/depth | grep -q '"ready": true'
+          docker exec try python -c "from PIL import Image; Image.new('RGB', (600, 600), 'teal').save('/data/covers/Nobody - Nowhere.png')"
+          test "$(curl -fs 'localhost:8798/api/depth?cover=/covers/Nobody%2520-%2520Nowhere.png' | wc -c)" = 294912
           curl -fs -H "Host: fidelity.example.com" localhost:8798/api/records
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: elsewhere.example.com' localhost:8798/)" = 403
           curl -fs localhost:8798/api/phones | grep -q 'http://192.168.1.20:8799/#'
@@ -31,6 +34,13 @@ jobs:
           docker exec -i try python box/shazam.py < /dev/null | grep -q ready
           time docker stop try
           docker logs try
+      # Every pull request can be tried on a real television before it's merged: use the tag "try".
+      - name: Publish to try
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          docker tag ghcr.io/northcoded/fidelity:latest ghcr.io/northcoded/fidelity:try
+          docker push ghcr.io/northcoded/fidelity:try
       - name: Publish
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: |

@@ -78,3 +78,27 @@ test("quiet music mostly gets calm scenes, loud music lively ones, and never the
   assert.ok(loud.acid > 250, JSON.stringify(loud));
   assert.ok(!calm.record && !loud.record);
 });
+
+test("a set that turns into itself may change in the middle of a song, and opens with its own scene", () => {
+  const clock = { t: 0 },
+    set = ["build", "planet", "city"].map((id) => ({ id, energy: 0.5 })),
+    d = director(
+      set,
+      () => clock.t,
+      () => 0.5,
+      { first: "build", stay: 40, least: 50, anytime: true },
+    );
+  assert.equal(d.side(), "build");
+  d.song();
+  const ask = (current) => d.tick({ current, energy: 0.5, quiet: false, busy: false });
+  clock.t = 39;
+  assert.equal(ask("build"), null);
+  clock.t = 41;
+  const next = ask("build");
+  assert.ok(["planet", "city"].includes(next));
+  d.changed(next);
+  clock.t = 90;
+  assert.equal(ask(next), null);
+  clock.t = 92;
+  assert.ok(ask(next));
+});

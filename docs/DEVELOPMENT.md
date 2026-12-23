@@ -37,12 +37,14 @@ On the Pi, `fidelity status` shows what's running and what it hears. `fidelity l
 | `app/js/director.js` | Decides when the visual changes by itself, and to what |
 | `app/js/scenes/` | The visuals that run on everything |
 | `app/js/scenes/heavy/` | The ones that need a real graphics card. A Pi never downloads them |
+| `app/js/scenes/heavy/living/` | The Living Cover set. One engine, `engine.js`, shows all its shapes, so they turn into each other |
 | `app/js/themes.js` | A look for each kind of music: lettering, colour, pace, and which visuals suit it |
 | `app/phone/` | The remote, as a page for phones. Each visual needs a 400 x 250 picture here, named after its id |
 | `box/phones.py` | The phones' own server, the only part that answers to the network. Everything but the page itself needs the key in the code |
 | `server.py` | Serves the app on localhost, here and on the Pi |
 | `box/names.py`, `shazam.py` | Permission, and one answer per clip |
 | `box/albums.py` | From a song to the right album, its cover and lyrics |
+| `box/depth.py` | How far away everything on a cover is. Only the container brings the network for it |
 | `box/remote.py` | The TV's remote, over HDMI-CEC |
 | `pi/fidelity.py` | Installs, updates and rolls back |
 
@@ -86,6 +88,18 @@ Set `energy` between 0 (calm) and 1 (lively) so the director knows when the scen
 ## Pi or graphics card
 
 A scene in `scenes/` must hold up on a Pi 4, and may do more when `rich` is true. A scene that can't belongs in `scenes/heavy/`, and in the `heavy` list in `scenes/index.js`. If `create()` throws, the host says why and stops offering that scene. Add `?strong` to the address to get the heavy ones on a computer that seems weak.
+
+## Sets
+
+A scene belongs to the set named in its `set`, or to the originals. Left, right and the director stay inside a set. Scenes that share an `engine` are one running thing: the host calls `run.become(scene.shape)` instead of starting again. `needs: { cover: true }` means the scene can't start before the record has a picture; until then the Record scene stands in. `needs: { depth: true }` leaves it out where the server can't read depth.
+
+Living Cover shows a cover's colours exactly as they are. Music may move things, hide them or leave gaps, but never tint them; its materials are unlit apart from plain shade, there's no tone mapping, and on a dark cover it's the wall behind that gets the light.
+
+To work on depth outside the container, build the network as the `Dockerfile` does, `pip install -r box/requirements-depth.txt`, and start with `FIDELITY_DEPTH=/path/to/depth.onnx ./dev`. `app/vendor/three.module.min.js` is Three.js 0.170, unchanged.
+
+## Trying a pull request on the TV
+
+Each pull request is published as `ghcr.io/northcoded/fidelity:try`. Use that tag instead of `latest`, and change back afterwards.
 
 ## Adding a theme
 

@@ -9,6 +9,7 @@
   /api/identify     what song is this clip?
   /api/album        which album is that song on, and which others could it be?
   /api/lyrics       words, in time with the music
+  /api/depth        how far away everything on a cover is, if this computer can tell
   /api/stage        what the page is showing, for phones used as a remote
   /api/phones       the address a phone should open
   /api/names        may Fidelity name records? (off until you say yes)
@@ -26,6 +27,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from box import remote
+from box.depth import Depth
 from box.names import Names
 from box.phones import Phones
 
@@ -125,7 +127,7 @@ def picture(app, covers, state, path):
         return None
 
 
-def make_handler(app, covers, state, watcher, names, tv, phones):
+def make_handler(app, covers, state, watcher, names, tv, phones, depth):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -163,6 +165,8 @@ def make_handler(app, covers, state, watcher, names, tv, phones):
             if path == "/api/lyrics":
                 q = dict(parse_qsl(urlsplit(self.path).query))
                 return self.attempt(lambda: names.library.lyrics(q.get("artist", ""), q.get("title", ""), q.get("album", ""), int(float(q.get("seconds") or 0))))
+            if path == "/api/depth":
+                return self.depth(dict(parse_qsl(urlsplit(self.path).query)).get("cover"))
             if path == "/api/version":
                 return self.reply({"version": watcher.version})
             if path in ("/", "/index.html"):
@@ -211,6 +215,19 @@ def make_handler(app, covers, state, watcher, names, tv, phones):
             if self.path == "/api/album":
                 return self.attempt(lambda: self.album(sent))
             return self.heartbeat(sent)
+
+        def depth(self, cover):
+            if not cover:
+                return self.reply({"ready": depth.ready})
+            path = unquote(urlsplit(cover).path)
+            file = picture(app, covers, state, path) if path.startswith(("/covers/", "/art/")) else None
+            if not file:
+                return self.reply({"error": "Not found"}, status=404)
+            try:
+                return self.reply(depth.read(file), "application/octet-stream")
+            except Exception as problem:  # a picture it can't read, or a network that won't start: the visuals do without
+                print(f"/api/depth: {type(problem).__name__}: {problem}", flush=True)
+                return self.reply({"error": str(problem) or type(problem).__name__}, status=502)
 
         def album(self, sent):
             if sent.get("right"):
@@ -275,7 +292,7 @@ def serve(app, covers, state, port, dev=False, host="127.0.0.1", phone_port=8799
     names = Names(state, lambda: list_records(covers), watcher.names_changed)
     phones = Phones(app, state, lambda path: picture(app, covers, state, path), watcher.send)
     phones.start(phone_port)
-    server = ThreadingHTTPServer((host, port), make_handler(app, covers, state, watcher, names, tv, phones))
+    server = ThreadingHTTPServer((host, port), make_handler(app, covers, state, watcher, names, tv, phones, Depth(state)))
     server.daemon_threads = True
     if not dev:  # your computer's screen doesn't need one
         threading.Thread(target=remote.run, args=(watcher.press, tv), daemon=True).start()

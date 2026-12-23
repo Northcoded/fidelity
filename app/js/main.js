@@ -1,5 +1,5 @@
 // The host: starts the microphone, runs one scene at a time, keeps it smooth, and handles the remote.
-import { load } from "./scenes/index.js";
+import { load, setOf, SETS } from "./scenes/index.js";
 import { openMic } from "./mic.js";
 import { openDemo, demoNames } from "./demo.js";
 import { follow, fromServer } from "./names.js";
@@ -38,7 +38,13 @@ function graphics() {
   gl?.getExtension("WEBGL_lose_context")?.loseContext();
   return name;
 }
-const scenes = await load(!modest);
+const depth =
+  !modest &&
+  (await fetch("/api/depth")
+    .then((r) => r.json())
+    .then((d) => d.ready)
+    .catch(() => false));
+const scenes = await load(!modest, depth);
 
 let input = null; // microphone or pretend record: { listener, name, id, list, close }
 let records = [];
@@ -163,7 +169,8 @@ function dress() {
 function present() {
   dress();
   if (!live) return;
-  if (live.run.drop) input.listener.music && live.run.drop(pictured());
+  if (live.scene !== wanted()) goTo(scenes[wantScene].id, 0.5, true);
+  else if (live.run.drop) input.listener.music && live.run.drop(pictured());
   else show();
 }
 const pictured = () => (current()?.image ? current() : null);
@@ -196,7 +203,7 @@ function startNaming() {
       named.track = song.title;
       dress();
       live?.run.track?.(song.title);
-      crew.song();
+      songBegan();
       sing();
     },
   });
@@ -267,13 +274,20 @@ function stopScene() {
 
 // How far a scene had to come down on this hardware. A new version may be faster, so it gets a fresh try.
 const lowered = (scene) => {
-  const was = saved.get("height." + scene.id);
+  const was = saved.get("height." + (scene.engine || scene.id));
   return was?.version === version ? was.height : 0;
 };
 
+// A scene made from the cover can't start without one. Until the record has a name, the Record scene stands in.
+function wanted() {
+  const scene = scenes[wantScene];
+  if (!scene.needs?.cover || pictured() || (live && live.scene.engine === scene.engine)) return scene;
+  return scenes.find((s) => s.id === "record");
+}
+
 // needle: the record has just started, so the scene may make an entrance
 function show(needle = false) {
-  const scene = scenes[wantScene],
+  const scene = wanted(),
     music = input.listener.music,
     record = current();
   dress(); // titles are measured, so the lettering comes first
@@ -303,21 +317,37 @@ function show(needle = false) {
     // This machine can't do that one. Say so, and don't offer it again.
     console.warn(scene.name, e);
     tip(`${scene.name}: ${e.message}`, 6000);
-    scenes.splice(wantScene, 1);
+    for (const list of [scenes, ...Object.values(sets)])
+      list.splice(0, list.length, ...list.filter((s) => s !== scene && !(s.engine && s.engine === scene.engine)));
     wantScene = 0;
     return show(needle);
   }
   live = { scene, run, canvas, height, full, slow: 0, warm: 3 };
+  $("stage").classList.toggle("bare", Boolean(scene.needs?.cover));
   if (music) needle ? run.drop?.(pictured()) : run.settle?.(pictured());
 }
 
-const crew = director(scenes);
+// Each set of visuals has a director of its own, who only knows that set.
+const sets = Object.fromEntries(Object.keys(SETS).map((set) => [set, scenes.filter((s) => setOf(s) === set)]));
+const crews = {
+  originals: director(sets.originals),
+  living: director(sets.living, undefined, undefined, { first: "living-build", stay: 40, least: 50, anytime: true }),
+};
+const here = () => setOf(scenes[wantScene]);
+const crew = () => crews[here()];
+const songBegan = () => Object.values(crews).forEach((c) => c.song());
 
 // Down, change, and up again: two visuals at once would be too much for a Pi.
 let changing = null;
 function goTo(id, seconds, needle = false) {
   wantScene = scenes.findIndex((s) => s.id === id);
-  crew.changed(id);
+  crew().changed(id);
+  const scene = scenes[wantScene];
+  // The same engine, already running: it turns into the next one.
+  if (scene.engine && live?.scene.engine === scene.engine && !changing) {
+    live.scene = scene;
+    return needle && pictured() ? live.run.drop(pictured()) : live.run.become(scene.shape);
+  }
   clearTimeout(changing);
   $("scene").style.transition = `opacity ${seconds}s`;
   $("scene").style.opacity = 0;
@@ -332,20 +362,33 @@ function direct() {
   const l = input.listener;
   if (!directing || changing || menu.open || !l.music) return;
   const quiet = l.env(0).pad < 0.25;
-  const to = crew.tick({
-    current: live.scene.id,
+  const to = crew().tick({
+    current: scenes[wantScene].id,
     energy: l.energy,
     likes: theme().likes,
     quiet,
-    busy: live.run.busy?.(),
+    busy: live.scene !== scenes[wantScene] || live.run.busy?.(),
   });
   if (to) goTo(to, 0.9);
 }
 
-const changeScene = (by) => choose(scenes[(wantScene + by + scenes.length) % scenes.length].id);
+function changeScene(by) {
+  const list = sets[here()];
+  choose(list[(list.indexOf(scenes[wantScene]) + by + list.length) % list.length].id);
+}
+function changeSet(by) {
+  const all = Object.keys(SETS).filter((s) => sets[s].length),
+    to = all[(all.indexOf(here()) + by + all.length) % all.length];
+  if (to === here()) return;
+  saved.set("last." + here(), scenes[wantScene].id);
+  const last = saved.get("last." + to);
+  goTo((sets[to].find((s) => s.id === last) || sets[to][0]).id, 0.4);
+  saved.set("scene", scenes[wantScene].id);
+  tip(SETS[to], 1800);
+}
 function choose(id) {
   goTo(id, 0.25);
-  crew.hold();
+  crew().hold();
   saved.set("scene", scenes[wantScene].id);
   tip(scenes[wantScene].name, 1800);
 }
@@ -359,7 +402,7 @@ function keepSmooth() {
   // Pixels are what cost, so the frame rate says about how many there can be.
   const most = live.height * Math.sqrt(fps / 50),
     height = [1800, 1440, 1080, 900, 720].find((h) => h < live.height && h <= most) || 540;
-  saved.set("height." + live.scene.id, { version, height });
+  saved.set("height." + (live.scene.engine || live.scene.id), { version, height });
   if (live.scene.resizes)
     (Object.assign(live, { height, slow: 0, warm: 3 }),
       (live.canvas.height = height),
@@ -385,8 +428,8 @@ function frame(now) {
       $("tip").classList.remove("on");
       named = null;
       dress();
-      const first = crew.side();
-      if (directing && live.scene.id !== first) goTo(first, 0.5, true);
+      const first = crew().side();
+      if (directing && scenes[wantScene].id !== first) goTo(first, 0.5, true);
       else live.run.drop?.(pictured());
       if (naming.allowed == null && !input.demo)
         tip("Name your records? Short clips go to Shazam and are never kept.  OK: yes   Back: no", 1e9);
@@ -400,7 +443,7 @@ function frame(now) {
   // Without names, the pause between songs is the clue.
   if (listener.gaps !== gaps) {
     gaps = listener.gaps;
-    crew.song();
+    songBegan();
   }
   direct();
   const line = words.show(follower?.position() ?? null, wantLyrics && !live.run.lyric && !live.run.busy?.());
@@ -561,12 +604,13 @@ navigator.mediaDevices?.addEventListener("devicechange", () => {
 
 const onOff = (v) => (v ? "On" : "Off");
 const menu = makeMenu($("menu"), () => [
+  ...(sets.living.length ? [{ name: "Set", value: SETS[here()], change: changeSet }] : []),
   { name: "Visual", value: scenes[wantScene].name, change: changeScene },
   ...(live?.run.options?.() || []),
   {
     name: "Change by itself",
     on: directing,
-    value: directing && crew.held ? "From the next side" : onOff(directing),
+    value: directing && crew().held ? "From the next side" : onOff(directing),
     change: () => saved.set("directing", (directing = !directing)),
   },
   { name: "Theme", value: wantTheme === "auto" ? `Auto (${theme().name})` : theme().name, change: changeTheme },
@@ -713,7 +757,7 @@ function whatIsOn() {
     music: Boolean(input?.listener.music),
     record: r && { title: r.track || r.album, artist: r.artist, album: r.album, year: r.year, cover: r.cover },
     visual: scenes[wantScene].id,
-    visuals: scenes.map(({ id, name }) => ({ id, name })),
+    visuals: sets[here()].map(({ id, name }) => ({ id, name })),
     rows: live
       ? menu
           .rows()
