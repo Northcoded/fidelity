@@ -2,7 +2,8 @@
 //
 // Soon after the music starts it sends a short clip to be named. A record you've played before goes straight on the TV.
 // For a new one, a second clip has to agree first, and the album is looked up while that one is recorded.
-// After that it knows the track list, so it changes to the next song as it begins, and only checks now and then.
+// If a later song isn't on that album, it looks for the record that has all the songs heard this side: a greatest hits.
+// Once it knows the track list, so it changes to the next song as it begins, and only checks now and then.
 //
 //   onalbum(album, song, others)   a new record; song is what's playing, others are albums it could also be
 //   ontrack(song)                  the next song on the same record
@@ -43,6 +44,8 @@ export function follow({
   let album = null,
     song = null,
     others = [],
+    heard = [], // the songs Shazam has named on this side, in order
+    guessed = false, // the album was picked from one song, and never played before
     candidate = null,
     asked = 0, // when the candidate was heard: the next clip starts there, so it is a second opinion
     took = 0,
@@ -55,7 +58,9 @@ export function follow({
     gaps = 0,
     visit = 0;
 
-  const trackOf = (s) => album?.tracks.find((t) => plain(t.title) === plain(s.title));
+  const alike = (a, b) => ((a = plain(a)), (b = plain(b)), a.includes(b) || b.includes(a));
+  const trackOf = (s) =>
+    album?.tracks.find((t) => plain(t.title) === plain(s.title) && alike(t.artist || album.artist, s.artist || ""));
   const later = (seconds) => (next = now() + seconds);
 
   const nextTrack = () => album?.tracks[album.tracks.indexOf(trackOf(song || {})) + 1];
@@ -63,7 +68,7 @@ export function follow({
 
   // The next song on the record, without waiting to be told. A clip checks it soon after.
   function turnTo(track, began) {
-    song = { title: track.title, artist: song.artist, seconds: track.seconds, began };
+    song = { title: track.title, artist: track.artist || song.artist, seconds: track.seconds, began };
     misses = 0;
     candidate = null;
     started = began;
@@ -73,7 +78,7 @@ export function follow({
   }
   function soon() {
     const track = song && trackOf(song) && nextTrack();
-    if (track) onsoon?.({ title: track.title, artist: song.artist, seconds: track.seconds });
+    if (track) onsoon?.({ title: track.title, artist: track.artist || song.artist, seconds: track.seconds });
   }
 
   function settle(found, at) {
@@ -85,6 +90,7 @@ export function follow({
       seconds: track?.seconds || 0,
       began: found.offset == null ? null : at - found.offset,
     };
+    if (!same(heard.at(-1), song)) heard = [...heard, { title: song.title, artist: song.artist }].slice(-12);
     misses = 0;
     candidate = null;
     problem = "";
@@ -96,7 +102,7 @@ export function follow({
   async function ask() {
     busy = true;
     const mine = visit,
-      heard = now(),
+      asking = now(),
       about = song;
     let answer;
     try {
@@ -114,23 +120,30 @@ export function follow({
     const found = answer.song;
     if (!found) return later(PATIENCE[Math.min(misses++, PATIENCE.length - 1)]);
     if (song && same(found, song)) return settle(found, answer.at);
-    if (album && trackOf(found) && plain(found.artist) === plain(album.artist)) {
+    if (trackOf(found)) {
       settle(found, answer.at);
       ontrack(song);
       return soon();
     }
     if (!same(found, candidate) && (album || !answer.known)) {
       candidate = found;
-      asked = heard;
-      expect?.(found);
-      return (next = Math.max(now(), heard + AGAIN));
+      asked = asking;
+      expect?.(found, heard);
+      return (next = Math.max(now(), asking + AGAIN));
     }
     busy = true;
     try {
-      const result = await albumFor(found);
+      const before = album?.id,
+        result = await albumFor(found, heard, guessed ? before : null);
       if (mine !== visit) return;
       ({ album, others } = result);
+      guessed = !result.known;
+      if (!result.together) heard = [];
       settle(found, answer.at);
+      if (before === album.id) {
+        ontrack(song);
+        return soon();
+      }
       took = now() - started;
       onalbum(album, song, others);
       soon();
@@ -149,7 +162,8 @@ export function follow({
         visit++;
         busy = false;
         album = song = candidate = null;
-        others = [];
+        others = heard = [];
+        guessed = false;
         misses = 0;
         if (wasMusic) ((started = now()), later(FIRST));
         else next = Infinity;
@@ -177,6 +191,7 @@ export function follow({
     correct(right, rest) {
       album = right;
       others = rest;
+      guessed = false;
       if (song) song = { ...song, seconds: trackOf(song)?.seconds || 0 };
     },
     retry: () => wasMusic && !busy && later(0),
@@ -228,8 +243,8 @@ export const fromServer = (input) => ({
     return { ...(await post("/api/identify", clip.wav)), at: clip.from };
   },
   // Probably this one: look its album up now, to have it ready.
-  expect: (song) => post("/api/album", JSON.stringify({ song, maybe: true })).catch(() => {}),
-  albumFor: (song) => post("/api/album", JSON.stringify({ song })),
+  expect: (song, heard) => post("/api/album", JSON.stringify({ song, heard, maybe: true })).catch(() => {}),
+  albumFor: (song, heard, wrong) => post("/api/album", JSON.stringify({ song, heard, wrong })),
   others: (song) => post("/api/album", JSON.stringify({ song, others: true })).then((r) => r.others),
   correct: (song, wrong, right) => post("/api/album", JSON.stringify({ song, wrong, right })).then((r) => r.album),
   async lyrics(album, song) {

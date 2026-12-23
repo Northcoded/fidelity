@@ -1,7 +1,8 @@
 """From "this song is playing" to "this is the record on the turntable".
 
 Shazam names a song, but a song is on many albums. This finds them in Apple's free catalogue and picks the likeliest
-record: the original album before a greatest hits, and anything you have played or corrected before all else.
+record: the original album before a greatest hits, and anything you have played or corrected before all else. When a
+later song isn't on that record, it finds the one that has every song heard so far, in that order.
 Lyrics come from LRCLIB.
 """
 import hashlib
@@ -43,6 +44,13 @@ def plain(name):
 def same_artist(a, b):
     a, b = plain(a), plain(b)
     return bool(a and b) and (a == b or a in b or b in a)
+
+
+def has(album, song):
+    """Where a song is on a record, or None."""
+    for place, t in enumerate(album["tracks"]):
+        if plain(t["title"]) == plain(song["title"]) and same_artist(t.get("artist") or album["artist"], song["artist"]):
+            return place
 
 
 def read_answer(answer):
@@ -91,7 +99,8 @@ class Library:
         self.folder, self.covers, self.get = folder, covers, get
         self.lock = threading.Lock()
         self.asked = []
-        self.looking, self.ready = threading.Lock(), None  # the last song looked up, and what was found
+        self.looking, self.ready = threading.Lock(), None  # the last question, and what was found
+        self.shelves = {}  # song: every album it is on
         try:
             self.played = json.loads((folder / "albums.json").read_text())
         except (OSError, ValueError):
@@ -109,10 +118,14 @@ class Library:
 
     def already_played(self, song):
         for album in self.played:
-            if same_artist(album["artist"], song["artist"]) and any(plain(t["title"]) == plain(song["title"]) for t in album["tracks"]):
+            if has(album, song) is not None:
                 return album
 
-    def candidates(self, song):
+    def albums_with(self, song):
+        """Every album Apple has this song on, by its id."""
+        key = (plain(song["artist"]), plain(song["title"]))
+        if key in self.shelves:
+            return self.shelves[key]
         found = {}
         for r in self.apple("search", term=f"{song['artist']} {song['title']}", media="music", limit=100):
             if plain(r.get("trackName")) != plain(song["title"]) or not same_artist(r.get("artistName"), song["artist"]):
@@ -125,6 +138,18 @@ class Library:
                 "count": r.get("trackCount") or 0,
                 "picture": r.get("artworkUrl100") or "",
             })  # fmt: skip
+        if len(self.shelves) > 100:
+            self.shelves.clear()
+        self.shelves[key] = found
+        return found
+
+    def candidates(self, song, heard=()):
+        """The records it could be, likeliest first. With other songs heard, only those that have them all."""
+        found = self.albums_with(song)
+        for other in heard:
+            shelf = self.albums_with(other)
+            names = {plain(a["album"]) for a in shelf.values()}
+            found = {i: a for i, a in found.items() if i in shelf or plain(a["album"]) in names}
         years = [int(a["year"]) for a in found.values() if a["year"]]
         ranked = sorted(found.values(), key=lambda a: penalty(a, song, min(years, default=0), self.covers()))
         unique = {}
@@ -132,7 +157,7 @@ class Library:
             unique.setdefault(plain(album["album"]), album)
         return list(unique.values())[:10]
 
-    def open(self, album, song):
+    def open(self, album, song, picture=True):
         """The whole album: tracks, lengths, cover."""
         rows = [r for r in self.apple("lookup", id=album["id"], limit=200) if r.get("wrapperType") in ("track", "collection")]
         sleeve = next((r for r in rows if r["wrapperType"] == "collection"), {})
@@ -143,8 +168,8 @@ class Library:
             "album": name,
             "artist": song["artist"] if same_artist(album["artist"], song["artist"]) else album["artist"],
             "year": (sleeve.get("releaseDate") or album["year"] or "")[:4],
-            "tracks": [{"title": tidy(t["trackName"]), "seconds": round((t.get("trackTimeMillis") or 0) / 1000)} for t in tracks],
-            "cover": self.cover(album["id"], name, song["artist"], sleeve.get("artworkUrl100") or album["picture"]),
+            "tracks": [{"title": tidy(t["trackName"]), "seconds": round((t.get("trackTimeMillis") or 0) / 1000), "artist": t.get("artistName") or ""} for t in tracks],
+            "cover": self.cover(album["id"], name, song["artist"], sleeve.get("artworkUrl100") or album["picture"]) if picture else None,
         }
 
     def cover(self, key, name, artist, address):
@@ -167,18 +192,52 @@ class Library:
         """(the album, the other albums it could be)"""
         known = self.already_played(song)
         if known:
-            return {**known, "cover": self.cover(known["id"], known["album"], known["artist"], known.get("picture", "")) or known["cover"]}, []
+            return self.from_memory(known), []
         album, others = self.look_up(song)
         self.remember(album)
         return album, others
 
-    def look_up(self, song):
+    def from_memory(self, album):
+        return {**album, "cover": self.cover(album["id"], album["album"], album["artist"], album.get("picture", "")) or album["cover"]}
+
+    def record_with(self, song, heard, wrong=None):
+        """The record that has this song and the ones heard before it, as album_for gives it, or None.
+
+        `wrong` is the record it was taken for, if that was only a guess. It's forgotten."""
+        for known in self.played:
+            if known["id"] != wrong and all(has(known, s) is not None for s in (*heard, song)):
+                album, others = self.from_memory(known), []
+                break
+        else:
+            answer = self.look_up(song, heard)
+            if not answer:
+                return None
+            album, others = answer
+        self.played = [a for a in self.played if a["id"] != wrong or wrong == album["id"]]
+        self.remember(album)
+        return album, others
+
+    def look_up(self, song, heard=()):
         """The same for a song not played before, without remembering it: it may turn out to be a wrong guess."""
         with self.looking:
-            key = (plain(song["artist"]), plain(song["title"]))
+            key = [(plain(s["artist"]), plain(s["title"])) for s in (song, *heard)]
             if not self.ready or self.ready[0] != key:
-                self.ready = (key, self.find(song))
+                self.ready = (key, self.find_with(song, heard) if heard else self.find(song))
             return self.ready[1]
+
+    def find_with(self, song, heard):
+        others, fits = self.candidates(song, heard[-4:]), []
+        for other in others[:4]:
+            album = {**self.open(other, song, picture=False), "picture": other["picture"]}
+            if all(has(album, s) is not None for s in (*heard, song)):
+                fits.append(album)
+                if has(album, song) == has(album, heard[-1]) + 1:
+                    fits = [album]  # one song straight after the other: this is it
+                    break
+        if not fits:
+            return None
+        album = fits[0]
+        return {**album, "cover": self.cover(album["id"], album["album"], album["artist"], album["picture"])}, others
 
     def find(self, song):
         others = self.candidates(song)

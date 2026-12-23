@@ -12,7 +12,7 @@ const ALBUM = {
     { title: "Two", seconds: 100 },
   ],
 };
-function room(answers, known = false) {
+function room(answers, known = false, albumFor = async () => ({ album: ALBUM, others: [] })) {
   let clock = 0;
   const log = [],
     listener = { music: false, gaps: 0 };
@@ -25,7 +25,7 @@ function room(answers, known = false) {
       if (a instanceof Error) throw a;
       return { song: a, at: clock - 10, known };
     },
-    albumFor: async () => ({ album: ALBUM, others: [] }),
+    albumFor,
     expect: (s) => log.push(`expect ${s.title} ${clock}`),
     onsoon: (s) => log.push(`soon ${s.title} ${clock}`),
     onalbum: (a, s) => log.push(`album ${s.title} ${clock}`),
@@ -95,6 +95,33 @@ test("a wrong guess is put right", async () => {
   assert.equal(r.f.song.title, "Two");
   await r.run(10);
   assert.equal(r.f.song.title, "One");
+});
+
+test("a greatest hits is found by the songs on it, and then followed", async () => {
+  const HITS = {
+    ...ALBUM,
+    id: "2",
+    album: "Hits",
+    tracks: ["One", "Seven", "Nine"].map((title) => ({ title, seconds: 100 })),
+  };
+  const asked = [];
+  const songs = ["One", "Seven", "Nine"];
+  const r = room(
+    (t) => song(songs[Math.floor((t - 1) / 100)], ((t - 1) % 100) - 10),
+    false,
+    async (found, heard, wrong) => {
+      asked.push([found.title, heard.map((h) => h.title), wrong]);
+      return heard.length ? { album: HITS, others: [], together: true } : { album: ALBUM, others: [] };
+    },
+  );
+  r.listener.music = true;
+  await r.run(290);
+  assert.deepEqual(asked, [
+    ["One", [], null],
+    ["Seven", ["One"], "1"],
+  ]);
+  assert.equal(r.f.album.album, "Hits");
+  assert.ok(r.log.includes("track Nine 203") || r.log.includes("track Nine 202"), `${r.log}`);
 });
 
 test("one odd answer changes nothing", async () => {
