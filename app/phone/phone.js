@@ -114,7 +114,10 @@ function row({ name, value, on }) {
 }
 
 function visuals() {
+  // Which set of visuals comes first: it decides what the pictures below it are.
+  const set = stage.rows.find((r) => r.name === "Set");
   return [
+    set && row(set),
     el(
       "div",
       { class: "visuals" },
@@ -133,7 +136,7 @@ function visuals() {
         send({ do: "albums" });
         draw();
       }),
-    el("div", {}, ...stage.rows.map(row)),
+    el("div", {}, ...stage.rows.filter((r) => r !== set).map(row)),
   ];
 }
 

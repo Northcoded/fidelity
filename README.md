@@ -26,7 +26,9 @@ It starts with the Pi and keeps itself up to date. Covers are found for you. To 
 
 **Themes** give each kind of music its own lettering, pace and choice of visuals: jazz, soul, rock, electronic, hip-hop and acoustic. Fidelity picks one from the record, or you can choose in the menu. The colours always come from the cover.
 
-Some visuals need a real graphics card, so a Pi doesn't show them.
+**Living Cover** is a second set of visuals, made from nothing but the album's cover: it builds itself out of particles, opens up into a scene you travel through, and becomes a city, a planet or a tornado, in its own colours. Choose **Set** in the menu. Left and right then stay inside that set. How far away things in a photo are is worked out on your own computer, once per cover.
+
+Living Cover and a few other visuals need a real graphics card, so a Pi doesn't show them.
 
 **Your phone** can be a remote too. On the TV, choose **Phone remote** in the menu and scan the code. Pick visuals, mark favourites, or choose the right album from the couch. It works on your own network only, and only for phones that have scanned the code.
 

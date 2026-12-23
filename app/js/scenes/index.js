@@ -1,4 +1,4 @@
-// Left and right on the remote go through these in order. To add one, see docs/DEVELOPMENT.md.
+// Left and right on the remote go through these in order, staying inside one set. To add one, see docs/DEVELOPMENT.md.
 import record from "./record.js";
 import liquid from "./liquid.js";
 import ink from "./ink.js";
@@ -12,7 +12,15 @@ import heritage from "./heritage.js";
 const everywhere = [record, liquid, ink, dust, prism, ferro, acid, heritage];
 
 // These need a graphics card. A Pi never downloads them.
-const heavy = () => Promise.all([import("./heavy/nebula.js"), import("./heavy/swarm.js")]);
+const heavy = () =>
+  Promise.all([import("./heavy/nebula.js"), import("./heavy/swarm.js"), import("./heavy/living/index.js")]);
 
-export const load = async (strong) =>
-  strong ? [...everywhere, ...(await heavy()).map((m) => ({ ...m.default, heavy: true }))] : everywhere;
+export const SETS = { originals: "Originals", living: "Living Cover" };
+export const setOf = (scene) => scene.set || "originals";
+
+//   depth   can the server say how far away things on a cover are?
+export async function load(strong, depth) {
+  if (!strong) return everywhere;
+  const more = (await heavy()).flatMap((m) => m.default).filter((s) => depth || !s.needs?.depth);
+  return [...everywhere, ...more.map((s) => ({ ...s, heavy: true }))];
+}

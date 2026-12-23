@@ -6,7 +6,14 @@ const FIRST = 45, // a new side keeps the Record scene at least this long
   FRESH = 8; // a song that began longer ago than this is already under way
 
 //   scenes   [{ id, energy }], energy 0 calm .. 1 lively
-export function director(scenes, now = () => performance.now() / 1000, random = Math.random) {
+//   first    the scene that opens a side, and how long it stays
+//   anytime  may it change in the middle of a song? For a set whose scenes turn into each other
+export function director(
+  scenes,
+  now = () => performance.now() / 1000,
+  random = Math.random,
+  { first = "record", stay = FIRST, least = LEAST, anytime = false } = {},
+) {
   let since = 0,
     began = -Infinity,
     held = false,
@@ -27,13 +34,13 @@ export function director(scenes, now = () => performance.now() / 1000, random = 
   }
 
   return {
-    // The needle drops: back to the Record scene, which does the introductions.
+    // The needle drops: back to the scene that does the introductions.
     side() {
       since = now();
       began = -Infinity;
       held = false;
       recent = [];
-      return "record";
+      return first;
     },
     song: () => void (began = now()), // the next song has begun
     hold: () => void (held = true), // someone chose a scene: leave it alone until the next side
@@ -48,8 +55,8 @@ export function director(scenes, now = () => performance.now() / 1000, random = 
     // Call every frame. Gives the id of a scene to change to, or null.
     tick({ current, energy, likes, quiet, busy }) {
       const been = now() - since;
-      if (held || busy || been < (current === "record" ? FIRST : LEAST)) return null;
-      if (now() - began > FRESH && !(been > MOST && quiet)) return null;
+      if (held || busy || been < (current === first ? stay : least)) return null;
+      if (!anytime && now() - began > FRESH && !(been > MOST && quiet)) return null;
       return pick(current, energy, likes);
     },
   };

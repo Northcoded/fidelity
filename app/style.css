@@ -69,6 +69,9 @@ html, body { margin: 0; height: 100%; background: #0b0b09; overflow: hidden; }
 #lyrics .roll > div { height: 124px; line-height: 124px; font-family: var(--words-font, inherit); font-stretch: var(--words-stretch, 100%); font-size: 88px; font-weight: var(--words-weight, 600); letter-spacing: -0.025em; white-space: nowrap; opacity: 0.55; transition: opacity 0.5s, color 0.5s; }
 #lyrics .roll > .past { opacity: 0.3; }
 #lyrics .roll > .now { opacity: 1; color: var(--accent); }
+/* Where the cover itself is the visual, nothing is laid over it: the line being sung, and the next, go in the corner. */
+.bare #lyrics .shade { display: none; }
+.bare #lyrics .window { left: auto; right: 72px; top: auto; bottom: 44px; height: 424px; transform: scale(0.56); transform-origin: 100% 100%; text-align: right; text-shadow: 0 0 5px rgb(0 0 0 / 0.9), 0 4px 26px rgb(0 0 0 / 0.9); -webkit-mask-image: linear-gradient(180deg, transparent 150px, #000 190px); mask-image: linear-gradient(180deg, transparent 150px, #000 190px); }
 
 /* Menu */
 #menu { position: absolute; right: 56px; top: 56px; width: 820px; box-sizing: border-box; padding: 20px; border-radius: 14px; background: var(--card); box-shadow: 0 30px 90px rgb(0 0 0 / 0.6); }
