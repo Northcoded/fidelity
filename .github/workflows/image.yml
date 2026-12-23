@@ -1,0 +1,36 @@
+name: Image
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        run: docker build --build-arg VERSION=${{ github.sha }} -t ghcr.io/northcoded/fidelity:latest .
+      - name: Try it
+        run: |
+          docker run -d --name try -p 8798:8080 -e FIDELITY_NAMES=fidelity.example.com ghcr.io/northcoded/fidelity:latest
+          for i in $(seq 20); do curl -fs localhost:8798/api/version && break; sleep 1; done
+          curl -fs localhost:8798/api/version | grep -q ${{ github.sha }}
+          curl -fs localhost:8798/ | grep -q "<title>Fidelity"
+          curl -fs localhost:8798/api/names | grep -q '"ready": true'
+          curl -fs -H "Host: fidelity.example.com" localhost:8798/api/records
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: elsewhere.example.com' localhost:8798/)" = 403
+          docker exec -i try python box/shazam.py < /dev/null | grep -q ready
+          time docker stop try
+          docker logs try
+      - name: Publish
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          docker tag ghcr.io/northcoded/fidelity:latest ghcr.io/northcoded/fidelity:${{ github.sha }}
+          docker push -a ghcr.io/northcoded/fidelity

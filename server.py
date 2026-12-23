@@ -26,6 +26,8 @@ from urllib.parse import parse_qsl, quote, unquote, urlsplit
 from box import remote
 from box.names import Names
 
+# Behind a reverse proxy, say which address it has: FIDELITY_NAMES=fidelity.example.com
+OUR_NAMES = {"localhost", "127.0.0.1", *os.environ.get("FIDELITY_NAMES", "").replace(",", " ").lower().split()}
 PICTURES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"}
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("font/woff2", ".woff2")
@@ -124,10 +126,10 @@ def make_handler(app, covers, state, watcher, names, tv):
                 self.wfile.write(body)
 
         def local(self):
-            """Only answer to our own name, so another website can't reach in through the browser."""
+            """Only answer to our own names, so another website can't reach in through the browser."""
             host = self.headers.get("Host", "").rsplit(":", 1)[0]
             origin = self.headers.get("Origin")
-            return host in {"localhost", "127.0.0.1"} and (not origin or urlsplit(origin).hostname in {"localhost", "127.0.0.1"})
+            return host.lower() in OUR_NAMES and (not origin or urlsplit(origin).hostname in OUR_NAMES)
 
         def do_GET(self):
             if not self.local():
@@ -239,11 +241,11 @@ def make_handler(app, covers, state, watcher, names, tv):
     return Handler
 
 
-def serve(app, covers, state, port, dev=False):
+def serve(app, covers, state, port, dev=False, host="127.0.0.1"):
     app, covers, state = Path(app), Path(covers), Path(state)
     watcher, tv = Watcher(app, covers, state, dev), {"state": "off"}
     names = Names(state, lambda: list_records(covers), watcher.names_changed)
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app, covers, state, watcher, names, tv))
+    server = ThreadingHTTPServer((host, port), make_handler(app, covers, state, watcher, names, tv))
     server.daemon_threads = True
     if not dev:  # your computer's screen doesn't need one
         threading.Thread(target=remote.run, args=(watcher.press, tv), daemon=True).start()
@@ -257,5 +259,9 @@ if __name__ == "__main__":
     parser.add_argument("--covers", required=True)
     parser.add_argument("--state", required=True)
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--host", default="127.0.0.1", help="only a container needs another")
     options = parser.parse_args()
-    serve(options.app, options.covers, options.state, options.port).serve_forever()
+    try:
+        serve(options.app, options.covers, options.state, options.port, host=options.host).serve_forever()
+    except KeyboardInterrupt:
+        pass

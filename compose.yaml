@@ -1,0 +1,14 @@
+name: fidelity
+services:
+  fidelity:
+    image: ghcr.io/northcoded/fidelity:latest
+    container_name: fidelity
+    restart: unless-stopped
+    ports:
+      - "8798:8080"
+    environment:
+      FIDELITY_NAMES: "" # its https address, if it has one: fidelity.example.com
+    volumes:
+      - fidelity:/data
+volumes:
+  fidelity:

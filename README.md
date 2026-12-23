@@ -26,6 +26,18 @@ It starts with the Pi and keeps itself up to date. Covers are found for you. To 
 
 **Your TV's remote** works through the HDMI cable if the TV supports HDMI-CEC, which each maker names differently: Anynet+ (Samsung), SimpLink (LG), Bravia Sync (Sony), and so on. It may need turning on in the TV's settings. USB remotes and keyboards work too.
 
+## Run it in a container
+
+For any computer with a browser and a microphone. [`compose.yaml`](compose.yaml) has everything:
+
+```bash
+docker compose up -d
+```
+
+Then open <http://localhost:8798> **on that same computer**. Browsers only allow the microphone on `localhost` or over https, so to open it from another device, put it behind a reverse proxy with https and set `FIDELITY_NAMES` to its address. The microphone used is always the one on the device showing the page.
+
+A container has no TV remote support; use a keyboard. Your own covers go in `/data/covers`.
+
 ## Naming records
 
 The first time you play something, Fidelity asks whether it may name your records. If you say yes, it sends clips of up to 10 seconds to Shazam: two when the music starts, then one now and then to keep its place. Clips are never saved. Say no, and nothing about the music leaves your house; you can choose the cover yourself.

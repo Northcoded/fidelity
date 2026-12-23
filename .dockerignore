@@ -1,0 +1,5 @@
+*
+!app
+!box
+!server.py
+**/__pycache__
