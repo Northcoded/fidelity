@@ -12,7 +12,7 @@ const ALBUM = {
     { title: "Two", seconds: 100 },
   ],
 };
-function room(answers) {
+function room(answers, known = false) {
   let clock = 0;
   const log = [],
     listener = { music: false, gaps: 0 };
@@ -23,9 +23,11 @@ function room(answers) {
       const a = answers(clock, listener);
       log.push(`ask ${clock}`);
       if (a instanceof Error) throw a;
-      return { song: a, at: clock - 10 };
+      return { song: a, at: clock - 10, known };
     },
     albumFor: async () => ({ album: ALBUM, others: [] }),
+    expect: (s) => log.push(`expect ${s.title} ${clock}`),
+    onsoon: (s) => log.push(`soon ${s.title} ${clock}`),
     onalbum: (a, s) => log.push(`album ${s.title} ${clock}`),
     ontrack: (s) => log.push(`track ${s.title} ${clock}`),
   });
@@ -54,26 +56,69 @@ test("names the record after two matching answers, then follows it", async () =>
   await r.run(200);
   assert.deepEqual(
     r.log.filter((l) => !l.startsWith("ask")),
-    ["album One 15", "track Two 109"],
+    ["expect One 5", "album One 9", "soon Two 9", "track Two 103"],
   );
-  assert.ok(r.log.length <= 6, `asked too often: ${r.log}`);
+  assert.ok(r.log.filter((l) => l.startsWith("ask")).length <= 4, `asked too often: ${r.log}`);
   assert.ok(Math.abs(r.f.position() - (200 - 101)) < 1.5, `${r.f.position()}`);
+});
+
+test("a record it knows needs only one answer", async () => {
+  const r = room((t) => song("One", t - 11), true);
+  r.listener.music = true;
+  await r.run(10);
+  assert.ok(r.log.includes("album One 5"), `${r.log}`);
+});
+
+test("the next song is there as soon as it begins", async () => {
+  // One runs 1..101 with a pause at the end; the record turns slowly, so Two begins at 104
+  const r = room((t) => (t < 104 ? song("One", t - 11) : song("Two", t - 114)));
+  r.listener.music = true;
+  await r.run(100);
+  Object.assign(r.listener, { db: -80, floor: -60 });
+  await r.run(3);
+  assert.equal(r.f.song.title, "One", "a silence could be the end of the side");
+  Object.assign(r.listener, { db: -20, gaps: 1 });
+  await r.run(1);
+  assert.equal(r.f.song.title, "Two");
+  assert.ok(r.f.position() < 1);
+  await r.run(20);
+  assert.equal(r.log.filter((l) => l.startsWith("track")).length, 1, "the check agreed");
+});
+
+test("a wrong guess is put right", async () => {
+  // someone lifted the needle near the end and played One again
+  const r = room((t) => (t < 96 ? song("One", t - 11) : song("One", t - 106)));
+  r.listener.music = true;
+  await r.run(95);
+  r.listener.gaps++;
+  await r.run(2);
+  assert.equal(r.f.song.title, "Two");
+  await r.run(10);
+  assert.equal(r.f.song.title, "One");
 });
 
 test("one odd answer changes nothing", async () => {
   let n = 0;
-  const r = room((t) => (++n === 3 ? song("Wrong", 5, "Other") : song("One", t - 11)));
+  const r = room((t) => (++n === 3 ? song("Wrong", 5, "Other") : t < 101 ? song("One", t - 11) : song("Two", t - 111)));
   r.listener.music = true;
   await r.run(130);
   assert.equal(r.log.filter((l) => l.startsWith("album")).length, 1);
+  assert.equal(r.f.song.title, "Two");
+});
+
+test("a longer pressing of a song doesn't flicker between two titles", async () => {
+  const r = room((t) => song("One", t - 11)); // still One, long after 100 s
+  r.listener.music = true;
+  await r.run(170);
   assert.equal(r.f.song.title, "One");
+  assert.ok(r.log.filter((l) => l.startsWith("track")).length <= 2, `${r.log}`);
 });
 
 test("asks less and less when it doesn't know", async () => {
   const r = room(() => null);
   r.listener.music = true;
   await r.run(600);
-  assert.ok(r.log.length < 16, `${r.log.length}`);
+  assert.ok(r.log.length < 19, `${r.log.length}`);
   assert.equal(r.f.state, "Not recognised yet");
 });
 
@@ -92,7 +137,7 @@ test("a pause makes it listen again, and the end of the side forgets", async () 
   await r.run(60);
   r.listener.gaps++;
   await r.run(10);
-  assert.ok(r.log.includes("track Two 67") || r.log.includes("track Two 68"), `${r.log}`);
+  assert.ok(r.log.includes("track Two 65"), `${r.log}`);
   r.listener.music = false;
   await r.run(2);
   assert.equal(r.f.album, null);

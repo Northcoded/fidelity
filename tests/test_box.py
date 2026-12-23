@@ -81,6 +81,15 @@ class Albums(unittest.TestCase):
         self.assertEqual(again.album_for({**SONG, "title": "Money"})[0]["id"], "6")
         self.assertEqual(self.internet.asked, [])  # known records need no internet
 
+    def test_looking_up_a_guess_makes_it_quick_but_does_not_remember_it(self):
+        library = self.library(*self.ROWS)
+        library.look_up(SONG)
+        self.assertIsNone(library.already_played(SONG))
+        self.internet.asked.clear()
+        library.album_for(SONG)
+        self.assertEqual(self.internet.asked, [])
+        self.assertIsNotNone(library.already_played(SONG))
+
     def test_a_song_apple_does_not_have(self):
         album, others = self.library().album_for({**SONG, "picture": "https://is1-ssl.mzstatic.com/z/400x400cc.jpg"})
         self.assertEqual((album["album"], album["tracks"], others), ("Echoes", [], []))
