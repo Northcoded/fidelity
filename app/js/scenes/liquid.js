@@ -76,7 +76,7 @@ export default {
   card: true,
   energy: 0.25,
 
-  create({ canvas, signal, palette }) {
+  create({ canvas, signal, palette, pace }) {
     const view = fullscreenShader(canvas, SHADER, "R T F K M L P");
     const { gl, u } = view;
     gl.uniform3fv(u.P, stops(palette.list.length > 1 ? palette : { list: [palette.accent, palette.second] }));
@@ -90,7 +90,7 @@ export default {
         bass = ease(bass, now.kick, dt, now.kick > bass ? 0.05 : 0.35);
         tune = ease(tune, now.horn, dt, 0.4);
         lamp = ease(lamp, signal.music ? 1 : 0.3, dt, 1.2);
-        flow += dt * (signal.music ? 0.35 + 0.5 * tune + 0.35 * bass : 0.12);
+        flow += dt * pace * (signal.music ? 0.35 + 0.5 * tune + 0.35 * bass : 0.12);
         gl.uniform2f(u.R, canvas.width, canvas.height);
         gl.uniform1f(u.T, t % 100);
         gl.uniform1f(u.F, flow);

@@ -13,10 +13,15 @@ export function director(scenes, now = () => performance.now() / 1000, random = 
     recent = [];
 
   // Every scene can come up. The ones that suit the music, and haven't been on lately, come up more.
-  function pick(current, energy) {
+  function pick(current, energy, likes = {}) {
     const odds = scenes
       .filter((s) => s.id !== current)
-      .map((s) => [s.id, (Math.exp(-(((s.energy - energy) / 0.28) ** 2)) + 0.03) * (recent.includes(s.id) ? 0.15 : 1)]);
+      .map((s) => [
+        s.id,
+        (Math.exp(-(((s.energy - energy) / 0.28) ** 2)) + 0.03) *
+          (recent.includes(s.id) ? 0.15 : 1) *
+          (likes[s.id] ?? 1),
+      ]);
     let roll = random() * odds.reduce((sum, [, o]) => sum + o, 0);
     return (odds.find(([, o]) => (roll -= o) <= 0) || odds.at(-1))[0];
   }
@@ -41,11 +46,11 @@ export function director(scenes, now = () => performance.now() / 1000, random = 
       return held;
     },
     // Call every frame. Gives the id of a scene to change to, or null.
-    tick({ current, energy, quiet, busy }) {
+    tick({ current, energy, likes, quiet, busy }) {
       const been = now() - since;
       if (held || busy || been < (current === "record" ? FIRST : LEAST)) return null;
       if (now() - began > FRESH && !(been > MOST && quiet)) return null;
-      return pick(current, energy);
+      return pick(current, energy, likes);
     },
   };
 }

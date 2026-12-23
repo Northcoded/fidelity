@@ -35,7 +35,9 @@ On the Pi, `fidelity status` shows what's running and what it hears. `fidelity l
 | `app/js/names.js` | Follows the record: when to ask what is playing, and what to believe |
 | `app/js/lyrics.js`, `menu.js` | What their names say |
 | `app/js/director.js` | Decides when the visual changes by itself, and to what |
-| `app/js/scenes/` | The visuals |
+| `app/js/scenes/` | The visuals that run on everything |
+| `app/js/scenes/heavy/` | The ones that need a real graphics card. A Pi never downloads them |
+| `app/js/themes.js` | A look for each kind of music: lettering, colour, pace, and which visuals suit it |
 | `app/phone/` | The remote, as a page for phones. Each visual needs a 400 x 250 picture here, named after its id |
 | `box/phones.py` | The phones' own server, the only part that answers to the network. Everything but the page itself needs the key in the code |
 | `server.py` | Serves the app on localhost, here and on the Pi |
@@ -78,6 +80,16 @@ export default {
 A scene may also return `drop(record)`, called when the needle drops; `end()`, when the side ends; `settle(record)`, when it's opened while music is already playing; `track(title)`, when the next song on the record begins; and `dispose()`, to let go of anything it holds. While `busy()` returns true, lyrics stay out of its way. A scene that has `lyric(text)` gets the current line to show itself. `options()` adds rows to the menu, as `[{ name, value, change(by) }]`.
 
 Set `energy` between 0 (calm) and 1 (lively) so the director knows when the scene suits the music. Set `resizes: true` if the scene copes with its canvas changing size while it runs; otherwise it's started again when the host lowers the resolution.
+
+`create()` also gets `rich`, true with a real graphics card, for showing more detail there; and `pace`, how fast the theme wants things to move.
+
+## Pi or graphics card
+
+A scene in `scenes/` must hold up on a Pi 4, and may do more when `rich` is true. A scene that can't belongs in `scenes/heavy/`, and in the `heavy` list in `scenes/index.js`. If `create()` throws, the host says why and stops offering that scene. Add `?strong` to the address to get the heavy ones on a computer that seems weak.
+
+## Adding a theme
+
+Add it to the list in `themes.js`. The first one whose `genre` matches wins, so put narrow ones above broad ones. Colours come from the cover; a theme only leans them. Fonts go in `app/fonts` with their licence.
 
 ## Keeping it fast
 

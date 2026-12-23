@@ -1,8 +1,9 @@
-// Dust: the cover as 53,000 grains. They gather into the picture, scatter into the grooves of a spinning record,
+// Dust: the cover as 53,000 grains, or 230,000 with a graphics card. They gather into the picture, scatter into the grooves of a spinning record,
 // settle as a landscape the music raises, and gather again.
 import { stops } from "../palette.js";
 
-const SIDE = 230, // grains along each edge of the cover
+const PI = 230, // grains along each edge of the cover, on a Pi
+  CARD = 480, // and with a graphics card
   STAY = { cover: 11, disc: 20, land: 20 }, // seconds spent as each
   MOVE = 5; // seconds to get from one to the next
 
@@ -56,7 +57,7 @@ void main() {
 }`;
 
 // Every grain's colour: the cover's own, or the palette when there is no picture.
-function colours(record, palette) {
+function colours(record, palette, SIDE) {
   const out = new Float32Array(SIDE * SIDE * 3);
   if (record?.image) {
     const c = Object.assign(document.createElement("canvas"), { width: SIDE, height: SIDE }),
@@ -89,7 +90,7 @@ export default {
   card: true,
   energy: 0.6,
 
-  create({ canvas, signal, palette, record }) {
+  create({ canvas, signal, palette, record, rich }) {
     const gl = canvas.getContext("webgl", { alpha: false, antialias: false, depth: false });
     if (!gl) throw new Error("This browser has no WebGL");
     const program = gl.createProgram();
@@ -106,13 +107,14 @@ export default {
     gl.linkProgram(program);
     gl.useProgram(program);
 
-    const N = SIDE * SIDE,
+    const SIDE = rich ? CARD : PI,
+      N = SIDE * SIDE,
       uv = new Float32Array(N * 2);
     for (let i = 0; i < N; i++) uv.set([((i % SIDE) + 0.5) / SIDE, (Math.floor(i / SIDE) + 0.5) / SIDE], i * 2);
     for (const [name, data, size] of [
       ["uv", uv, 2],
       ["dice", Float32Array.from({ length: N * 4 }, Math.random), 4],
-      ["ink", colours(record, palette), 3],
+      ["ink", colours(record, palette, SIDE), 3],
     ]) {
       gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
@@ -161,7 +163,15 @@ export default {
         gl.uniform3fv(u.now, which[order[form]]);
         gl.uniform3fv(u.next, which[order[(form + 1) % order.length]]);
         const go = Math.max(0, (held - STAY[order[form]]) / MOVE);
-        const values = { go, T: t % 1000, spin: spin % 6.28318, bass, tune, lamp, scale: canvas.height / 1080 };
+        const values = {
+          go,
+          T: t % 1000,
+          spin: spin % 6.28318,
+          bass,
+          tune,
+          lamp,
+          scale: (canvas.height / 1080) * (rich ? 0.62 : 1),
+        };
         for (const k in values) gl.uniform1f(u[k], values[k]);
         gl.viewport(0, 0, canvas.width, canvas.height);
         gl.clear(gl.COLOR_BUFFER_BIT);
