@@ -91,6 +91,7 @@ class Library:
         self.folder, self.covers, self.get = folder, covers, get
         self.lock = threading.Lock()
         self.asked = []
+        self.looking, self.ready = threading.Lock(), None  # the last song looked up, and what was found
         try:
             self.played = json.loads((folder / "albums.json").read_text())
         except (OSError, ValueError):
@@ -167,6 +168,19 @@ class Library:
         known = self.already_played(song)
         if known:
             return {**known, "cover": self.cover(known["id"], known["album"], known["artist"], known.get("picture", "")) or known["cover"]}, []
+        album, others = self.look_up(song)
+        self.remember(album)
+        return album, others
+
+    def look_up(self, song):
+        """The same for a song not played before, without remembering it: it may turn out to be a wrong guess."""
+        with self.looking:
+            key = (plain(song["artist"]), plain(song["title"]))
+            if not self.ready or self.ready[0] != key:
+                self.ready = (key, self.find(song))
+            return self.ready[1]
+
+    def find(self, song):
         others = self.candidates(song)
         if others:
             album = {**self.open(others[0], song), "picture": others[0]["picture"]}
@@ -174,7 +188,6 @@ class Library:
             name = tidy(song["album"]) or song["title"]
             key = f"shazam-{plain(song['artist'])}-{plain(name)}"
             album = {"id": key, "album": name, "artist": song["artist"], "year": song["year"], "tracks": [], "cover": self.cover(key, name, song["artist"], song["picture"]), "picture": song["picture"]}
-        self.remember(album)
         return album, others
 
     def correct(self, song, wrong, right):

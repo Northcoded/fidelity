@@ -142,6 +142,7 @@ function startNaming() {
       present();
       sing();
     },
+    onsoon: (song) => source.lyrics(follower.album, song).catch(() => {}),
     ontrack(song) {
       if (!named) return;
       named.track = song.title;
@@ -359,6 +360,7 @@ function drawDetails() {
     `Sound ${l.db.toFixed(0)} dB, room ${l.floor.toFixed(0)} dB`,
     `${fps.toFixed(0)} fps, ${live.height}p`,
     follower?.state,
+    follower?.album && follower.took && `Named in ${follower.took.toFixed(0)} s`,
     version.slice(0, 12),
   ]
     .filter(Boolean)

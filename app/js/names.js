@@ -1,15 +1,19 @@
 // Works out what's playing and keeps up with it.
 //
-// Soon after the music starts it sends a short clip to be named, then another. Two answers have to agree before a new
-// record goes on the TV. After that it knows the track list, so it follows along and only checks now and then.
+// Soon after the music starts it sends a short clip to be named. A record you've played before goes straight on the TV.
+// For a new one, a second clip has to agree first, and the album is looked up while that one is recorded.
+// After that it knows the track list, so it changes to the next song as it begins, and only checks now and then.
 //
 //   onalbum(album, song, others)   a new record; song is what's playing, others are albums it could also be
 //   ontrack(song)                  the next song on the same record
+//   onsoon(song)                   the song after this one, early enough to fetch its lyrics
 //   position()                     seconds into the song, or null when unsure
-const FIRST = 7,
-  AGAIN = 7,
+const FIRST = 4,
+  AGAIN = 4,
+  CLOSE = 15, // a pause this near the end of a song is the end of it
+  UNDERWAY = 8, // into the next song, so a long clip hasn't much of the last one in it
   RESYNC = 120,
-  PATIENCE = [6, 8, 12, 20, 40, 60]; // seconds
+  PATIENCE = [3, 4, 8, 12, 20, 40, 60]; // seconds
 
 export const plain = (s) =>
   (s || "")
@@ -26,11 +30,22 @@ export const plain = (s) =>
     .replace(/^the /, "") || (s || "").toLowerCase();
 const same = (a, b) => a && b && plain(a.title) === plain(b.title) && plain(a.artist) === plain(b.artist);
 
-export function follow({ identify, albumFor, listener, onalbum, ontrack, now = () => performance.now() / 1000 }) {
+export function follow({
+  identify,
+  expect,
+  albumFor,
+  listener,
+  onalbum,
+  ontrack,
+  onsoon,
+  now = () => performance.now() / 1000,
+}) {
   let album = null,
     song = null,
     others = [],
     candidate = null,
+    asked = 0, // when the candidate was heard: the next clip starts there, so it is a second opinion
+    took = 0,
     started = 0,
     next = Infinity,
     misses = 0,
@@ -42,6 +57,24 @@ export function follow({ identify, albumFor, listener, onalbum, ontrack, now = (
 
   const trackOf = (s) => album?.tracks.find((t) => plain(t.title) === plain(s.title));
   const later = (seconds) => (next = now() + seconds);
+
+  const nextTrack = () => album?.tracks[album.tracks.indexOf(trackOf(song || {})) + 1];
+  const ends = () => (song?.seconds && song.began != null ? song.began + song.seconds : Infinity);
+
+  // The next song on the record, without waiting to be told. A clip checks it soon after.
+  function turnTo(track, began) {
+    song = { title: track.title, artist: song.artist, seconds: track.seconds, began };
+    misses = 0;
+    candidate = null;
+    started = began;
+    later(UNDERWAY);
+    ontrack(song);
+    soon();
+  }
+  function soon() {
+    const track = song && trackOf(song) && nextTrack();
+    if (track) onsoon?.({ title: track.title, artist: song.artist, seconds: track.seconds });
+  }
 
   function settle(found, at) {
     // Shazam says how far into the song the clip began, so we know where the song is now.
@@ -55,20 +88,24 @@ export function follow({ identify, albumFor, listener, onalbum, ontrack, now = (
     misses = 0;
     candidate = null;
     problem = "";
-    const left = song.seconds && song.began != null ? song.began + song.seconds - now() : Infinity;
-    later(Math.min(RESYNC, left > 0 ? left + FIRST + 1 : AGAIN * 2));
+    const left = ends() - now();
+    song.longer = left <= 0; // this pressing runs longer than the catalogue says, so there is no telling when it ends
+    later(Math.min(RESYNC, left > 0 ? left + UNDERWAY : AGAIN * 3));
   }
 
   async function ask() {
     busy = true;
-    const mine = visit;
+    const mine = visit,
+      heard = now(),
+      about = song;
     let answer;
     try {
-      answer = await identify(Math.min(10, now() - started));
+      answer = await identify(Math.min(10, now() - Math.max(started, candidate ? asked : 0)));
     } catch (e) {
       answer = { problem: e.message || String(e) };
     }
     if (mine !== visit) return; // the side ended while we were waiting
+    if (song !== about) return void ((busy = false), later(UNDERWAY)); // the next song began meanwhile
     busy = false;
     if (answer.off || answer.wait || answer.problem) {
       problem = answer.problem || "";
@@ -79,11 +116,14 @@ export function follow({ identify, albumFor, listener, onalbum, ontrack, now = (
     if (song && same(found, song)) return settle(found, answer.at);
     if (album && trackOf(found) && plain(found.artist) === plain(album.artist)) {
       settle(found, answer.at);
-      return ontrack(song);
+      ontrack(song);
+      return soon();
     }
-    if (!same(found, candidate)) {
+    if (!same(found, candidate) && (album || !answer.known)) {
       candidate = found;
-      return later(AGAIN);
+      asked = heard;
+      expect?.(found);
+      return (next = Math.max(now(), heard + AGAIN));
     }
     busy = true;
     try {
@@ -91,7 +131,9 @@ export function follow({ identify, albumFor, listener, onalbum, ontrack, now = (
       if (mine !== visit) return;
       ({ album, others } = result);
       settle(found, answer.at);
+      took = now() - started;
       onalbum(album, song, others);
+      soon();
     } catch (e) {
       problem = e.message || String(e);
       later(30);
@@ -115,7 +157,19 @@ export function follow({ identify, albumFor, listener, onalbum, ontrack, now = (
       // A short silence usually means the next song. Listen to a fresh clip, not one with both songs in it.
       if (listener.gaps !== gaps) {
         gaps = listener.gaps;
-        if (wasMusic && album) ((started = now()), (next = Math.min(next, now() + FIRST)));
+        if (wasMusic && album) {
+          const track = nextTrack(),
+            early = now() - song.began;
+          if (track && Math.abs(ends() - now()) < CLOSE) turnTo(track, now());
+          else if (song.began != null && early < CLOSE && song.guess) song.began = started = now();
+          else ((started = now()), (next = Math.min(next, now() + FIRST)));
+        }
+      }
+      // Songs that run together have no pause. In a silence, wait: it could be the end of the side.
+      const silent = listener.db < listener.floor + 6;
+      if (wasMusic && now() > ends() + 1 && !silent && !song.longer && nextTrack()) {
+        turnTo(nextTrack(), ends());
+        song.guess = true; // a pause in the next few seconds is where it really began
       }
       if (wasMusic && !busy && now() >= next) ask();
     },
@@ -135,6 +189,10 @@ export function follow({ identify, albumFor, listener, onalbum, ontrack, now = (
     },
     get others() {
       return others;
+    },
+    // How long the record took to name, in seconds.
+    get took() {
+      return took;
     },
     get problem() {
       return problem;
@@ -169,6 +227,8 @@ export const fromServer = (input) => ({
     const clip = await input.clip(seconds);
     return { ...(await post("/api/identify", clip.wav)), at: clip.from };
   },
+  // Probably this one: look its album up now, to have it ready.
+  expect: (song) => post("/api/album", JSON.stringify({ song, maybe: true })).catch(() => {}),
   albumFor: (song) => post("/api/album", JSON.stringify({ song })),
   others: (song) => post("/api/album", JSON.stringify({ song, others: true })).then((r) => r.others),
   correct: (song, wrong, right) => post("/api/album", JSON.stringify({ song, wrong, right })).then((r) => r.album),

@@ -25,7 +25,7 @@ class Names:
         self.lock, self.process = threading.Lock(), None
         self.problem, self.working = "", False
         if self.allowed:
-            threading.Thread(target=self.prepare, daemon=True).start()
+            threading.Thread(target=self.get_ready, daemon=True).start()
 
     # ---------- permission
 
@@ -43,7 +43,7 @@ class Names:
         fresh.write_text(json.dumps({"names": bool(yes)}))
         fresh.replace(self.state / "settings.json")
         if yes:
-            threading.Thread(target=self.prepare, daemon=True).start()
+            threading.Thread(target=self.get_ready, daemon=True).start()
         else:
             self.stop()
         self.changed()
@@ -110,6 +110,27 @@ class Names:
 
     # ---------- asking
 
+    def get_ready(self):
+        self.prepare()
+        self.warm()
+
+    def warm(self):
+        """Have it running before the first record: starting it takes a few seconds."""
+        try:
+            with self.lock:
+                if self.allowed and self.python:
+                    self.start()
+        except (OSError, RuntimeError) as problem:
+            print(f"ShazamIO: {problem}", flush=True)
+
+    def start(self):
+        if self.process and self.process.poll() is None:
+            return
+        interpreter, extra = self.python
+        self.process = subprocess.Popen([interpreter, "-u", str(HERE / "shazam.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env={**os.environ, **extra})
+        if not self.listen_for_line(40).get("ready"):
+            raise RuntimeError("ShazamIO didn't start")
+
     def stop(self):
         if self.process:
             self.process.kill()
@@ -120,13 +141,8 @@ class Names:
 
     def ask(self, clip):
         """One clip at a time, to a process that stays running: starting it takes a Pi a few seconds."""
-        interpreter, extra = self.python
         with self.lock:
-            if not self.process or self.process.poll() is not None:
-                self.process = subprocess.Popen([interpreter, "-u", str(HERE / "shazam.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env={**os.environ, **extra})
-                begun = self.listen_for_line(40)
-                if not begun.get("ready"):
-                    raise RuntimeError("ShazamIO didn't start")
+            self.start()
             self.process.stdin.write(json.dumps({"wav": base64.b64encode(clip).decode()}) + "\n")
             self.process.stdin.flush()
             reply = self.listen_for_line(30)
@@ -151,4 +167,4 @@ class Names:
         if not self.python:
             return {"song": None, "wait": not self.problem, "problem": self.problem}
         song = read_answer(self.ask(clip))
-        return {"song": song}
+        return {"song": song, "known": bool(song and self.library.already_played(song))}
