@@ -81,6 +81,45 @@ class Albums(unittest.TestCase):
         self.assertEqual(again.album_for({**SONG, "title": "Money"})[0]["id"], "6")
         self.assertEqual(self.internet.asked, [])  # known records need no internet
 
+    def compilation(self):
+        """Three songs, their own albums, and two collections with the same songs in a different order."""
+        library = self.library()
+        shelf = {"Time": ["dark", "hits", "best"], "Wish": ["wish", "hits", "best"], "Hey": ["wall", "hits", "best"]}
+        order = {"dark": ["Time", "Money"], "wish": ["Wish"], "wall": ["Hey"], "hits": ["Hey", "Time", "Wish"], "best": ["Time", "Hey", "Wish"]}
+        names = {"dark": "Dark", "wish": "Wish", "wall": "Wall", "hits": "Greatest Hits", "best": "The Best Of"}
+
+        def internet(address, timeout=0):
+            url = urllib.parse.urlsplit(address)
+            query = dict(urllib.parse.parse_qsl(url.query))
+            if "mzstatic" in url.hostname:
+                return b"a picture"
+            if url.path == "/search":
+                title = query["term"].split()[-1]
+                return json.dumps({"results": [row(i, names[i], song=title) for i in shelf[title]]}).encode()
+            i = query["id"]
+            tracks = [row(i, names[i], song=t, trackNumber=n) for n, t in enumerate(order[i])]
+            return json.dumps({"results": [{**tracks[0], "wrapperType": "collection", "kind": None}, *tracks]}).encode()
+
+        library.get = internet
+        return library, lambda title: {**SONG, "title": title, "album_id": ""}
+
+    def test_a_greatest_hits_is_known_by_its_songs_and_their_order(self):
+        for order, right in ((("Time", "Wish"), "hits"), (("Hey", "Wish"), "best"), (("Time", "Hey"), "best")):
+            library, song = self.compilation()
+            first, second = map(song, order)
+            guess, _ = library.album_for(first)
+            self.assertIn(guess["id"], ("dark", "wall"))
+            album, _ = library.record_with(second, [first], wrong=guess["id"])
+            self.assertEqual(album["id"], right)
+            # next time, the first song is enough
+            self.assertEqual(library.album_for(first)[0]["id"], right)
+
+    def test_songs_with_no_record_in_common(self):
+        library, song = self.compilation()
+        guess, _ = library.album_for(song("Time"))
+        self.assertIsNone(library.record_with({**SONG, "title": "Wish"}, [{**song("Time"), "artist": "Nobody"}], wrong=guess["id"]))
+        self.assertEqual(library.played[0]["id"], guess["id"])  # not forgotten: nothing better was found
+
     def test_looking_up_a_guess_makes_it_quick_but_does_not_remember_it(self):
         library = self.library(*self.ROWS)
         library.look_up(SONG)

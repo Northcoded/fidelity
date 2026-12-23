@@ -195,11 +195,14 @@ def make_handler(app, covers, state, watcher, names, tv):
                 return {"album": names.library.correct(sent["song"], sent.get("wrong"), sent["right"])}
             if sent.get("others"):
                 return {"others": names.library.candidates(sent["song"])}
+            library, song, heard = names.library, sent["song"], sent.get("heard") or []
             if sent.get("maybe"):
-                names.library.look_up(sent["song"])
+                library.look_up(song, heard)
                 return {}
-            album, others = names.library.album_for(sent["song"])
-            return {"album": album, "others": others}
+            known = bool(library.already_played(song))
+            both = library.record_with(song, heard, sent.get("wrong")) if heard else None
+            album, others = both or library.album_for(song)
+            return {"album": album, "others": others, "known": known, "together": bool(both)}
 
         def heartbeat(self, report):
             if report.get("ok") is False:
