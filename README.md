@@ -24,6 +24,10 @@ It starts with the Pi and keeps itself up to date. Covers are found for you. To 
 | Up, Down, OK | Open the menu: album, lyrics, details and more |
 | Back | Close the menu |
 
+**Themes** give each kind of music its own lettering, pace and choice of visuals: jazz, soul, rock, electronic, hip-hop and acoustic. Fidelity picks one from the record, or you can choose in the menu. The colours always come from the cover.
+
+Some visuals need a real graphics card, so a Pi doesn't show them.
+
 **Your phone** can be a remote too. On the TV, choose **Phone remote** in the menu and scan the code. Pick visuals, mark favourites, or choose the right album from the couch. It works on your own network only, and only for phones that have scanned the code.
 
 **Your TV's remote** works through the HDMI cable if the TV supports HDMI-CEC, which each maker names differently: Anynet+ (Samsung), SimpLink (LG), Bravia Sync (Sony), and so on. It may need turning on in the TV's settings. USB remotes and keyboards work too.
@@ -66,7 +70,7 @@ cd fidelity
 - [Visual identity and experience specification](docs/VISUAL-IDENTITY.md)
 - [Development backlog](BACKLOG.md)
 
-Fidelity includes [Butterchurn](https://github.com/jberg/butterchurn) (MIT), [QR Code Generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT) and the Archivo and Doto typefaces (OFL). Their licences are beside them in `app/`.
+Fidelity includes [Butterchurn](https://github.com/jberg/butterchurn) (MIT), [QR Code Generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT) and the Archivo, Doto, Fraunces, Newsreader, Shrikhand and Anton typefaces (OFL). Their licences are beside them in `app/`.
 
 ---
 

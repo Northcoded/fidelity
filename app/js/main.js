@@ -1,5 +1,5 @@
 // The host: starts the microphone, runs one scene at a time, keeps it smooth, and handles the remote.
-import scenes from "./scenes/index.js";
+import { load } from "./scenes/index.js";
 import { openMic } from "./mic.js";
 import { openDemo, demoNames } from "./demo.js";
 import { follow, fromServer } from "./names.js";
@@ -9,6 +9,7 @@ import { director } from "./director.js";
 import { HOUSE, readable } from "./palette.js";
 import { loadRecords, prepare } from "./records.js";
 import { invite } from "./invite.js";
+import { fontsFor, themeFor, THEMES, treat, wear } from "./themes.js";
 
 const $ = (id) => document.getElementById(id);
 const version = document.querySelector("meta[name=version]").content;
@@ -28,6 +29,17 @@ const saved = {
   },
 };
 
+// Is this a Pi, or a computer without a graphics card? Then it gets the lighter version of everything.
+const modest = !params.has("strong") && /V3D|VideoCore|llvmpipe|SwiftShader|Mali/i.test(graphics());
+function graphics() {
+  const gl = document.createElement("canvas").getContext("webgl"),
+    more = gl?.getExtension("WEBGL_debug_renderer_info"),
+    name = gl ? String(gl.getParameter(more ? more.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : "";
+  gl?.getExtension("WEBGL_lose_context")?.loseContext();
+  return name;
+}
+const scenes = await load(!modest);
+
 let input = null; // microphone or pretend record: { listener, name, id, list, close }
 let records = [];
 let live = null; // the running scene: { scene, run, canvas, height }
@@ -37,6 +49,7 @@ let wantScene = Math.max(
 );
 let wantRecord = saved.get("record"); // a cover's address, "none", or null when never chosen
 let details = saved.get("details") ?? false;
+let wantTheme = saved.get("theme") || "auto";
 let wantLyrics = saved.get("lyrics") ?? true;
 let directing = saved.get("directing") ?? true; // may the visual change by itself?
 let naming = { allowed: false, ready: false, problem: "" }; // may records be named? allowed is null until someone is asked
@@ -57,16 +70,7 @@ function fit() {
 addEventListener("resize", fit);
 fit();
 
-// How many lines to draw: as many as the screen has, up to 4K. A Pi, or a computer without a graphics chip, gets what
-// each scene was made for.
-const modest = /V3D|VideoCore|llvmpipe|SwiftShader|Mali/i.test(graphics());
-function graphics() {
-  const gl = document.createElement("canvas").getContext("webgl"),
-    more = gl?.getExtension("WEBGL_debug_renderer_info"),
-    name = gl ? String(gl.getParameter(more ? more.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : "";
-  gl?.getExtension("WEBGL_lose_context")?.loseContext();
-  return name;
-}
+// How many lines to draw: as many as the screen has, up to 4K. A Pi gets what each scene was made for.
 function tallest(scene) {
   if (params.has("height")) return +params.get("height");
   if (modest) return scene.height;
@@ -118,12 +122,32 @@ function changeRecord(by) {
 // What the scenes should show now: the record that was recognised, or the one you chose if naming is off.
 function current() {
   const r = follower ? named : chosen();
-  return r?.palette ? r : null;
+  if (!r?.palette) return null;
+  const theme = themeFor(wantTheme, r.genre);
+  if (r.theme !== theme) {
+    r.own ??= r.palette;
+    r.palette = treat(r.own, theme);
+    r.theme = theme;
+  }
+  return r;
+}
+const theme = () => themeFor(wantTheme, current()?.genre);
+
+function changeTheme(by) {
+  const all = ["auto", ...THEMES.map((t) => t.id)];
+  wantTheme = all[(all.indexOf(wantTheme) + by + all.length) % all.length];
+  saved.set("theme", wantTheme);
+  fontsFor(theme()).then(() => {
+    dress();
+    words.fit();
+    if (live && !live.run.busy?.()) show();
+  });
 }
 
 function dress() {
   const r = current(),
     colours = readable(r?.palette || HOUSE);
+  wear($("stage"), theme());
   $("stage").style.setProperty("--accent", colours.text);
   $("stage").style.setProperty("--card", colours.panel);
   if (!r) return;
@@ -156,9 +180,10 @@ function startNaming() {
     ...source,
     listener: input.listener,
     async onalbum(album, song) {
-      const r = { ...album, track: song.title, ready: undefined };
+      const r = { ...album, genre: album.genre || song.genre, track: song.title, ready: undefined };
       if (r.cover) await prepare(r);
       else r.palette = HOUSE;
+      await fontsFor(themeFor(wantTheme, r.genre));
       if (follower?.album !== album) return; // it changed while the picture loaded
       named = r;
       r.track = follower.song.title;
@@ -203,9 +228,10 @@ async function changeAlbum(by, pick) {
     const right = await source.correct(song, album.id, next);
     if (follower.album !== album) return;
     follower.correct(right, others);
-    const r = { ...right, track: follower.song.title };
+    const r = { ...right, genre: right.genre || follower.song.genre, track: follower.song.title };
     if (r.cover) await prepare(r);
     else r.palette = HOUSE;
+    await fontsFor(themeFor(wantTheme, r.genre));
     named = r;
     present();
   } catch (e) {
@@ -250,6 +276,7 @@ function show(needle = false) {
   const scene = scenes[wantScene],
     music = input.listener.music,
     record = current();
+  dress(); // titles are measured, so the lettering comes first
   const full = tallest(scene),
     height = scene.fixed ? full : Math.min(full, lowered(scene) || full);
   stopScene();
@@ -259,17 +286,29 @@ function show(needle = false) {
     width: (height * 16) / 9,
   });
   $("scene").append(canvas);
-  const run = scene.create({
-    stage: $("scene"),
-    canvas,
-    signal: input.listener,
-    palette: record?.palette || HOUSE,
-    record,
-    saved,
-  });
+  let run;
+  try {
+    run = scene.create({
+      stage: $("scene"),
+      canvas,
+      signal: input.listener,
+      palette: record?.palette || HOUSE,
+      record,
+      saved,
+      rich: !modest,
+      pace: theme().pace,
+    });
+  } catch (e) {
+    if (scene.id === "record") throw e;
+    // This machine can't do that one. Say so, and don't offer it again.
+    console.warn(scene.name, e);
+    tip(`${scene.name}: ${e.message}`, 6000);
+    scenes.splice(wantScene, 1);
+    wantScene = 0;
+    return show(needle);
+  }
   live = { scene, run, canvas, height, full, slow: 0, warm: 3 };
   if (music) needle ? run.drop?.(pictured()) : run.settle?.(pictured());
-  dress();
 }
 
 const crew = director(scenes);
@@ -293,7 +332,13 @@ function direct() {
   const l = input.listener;
   if (!directing || changing || menu.open || !l.music) return;
   const quiet = l.env(0).pad < 0.25;
-  const to = crew.tick({ current: live.scene.id, energy: l.energy, quiet, busy: live.run.busy?.() });
+  const to = crew.tick({
+    current: live.scene.id,
+    energy: l.energy,
+    likes: theme().likes,
+    quiet,
+    busy: live.run.busy?.(),
+  });
   if (to) goTo(to, 0.9);
 }
 
@@ -524,6 +569,7 @@ const menu = makeMenu($("menu"), () => [
     value: directing && crew.held ? "From the next side" : onOff(directing),
     change: () => saved.set("directing", (directing = !directing)),
   },
+  { name: "Theme", value: wantTheme === "auto" ? `Auto (${theme().name})` : theme().name, change: changeTheme },
   follower
     ? {
         name: "Album",

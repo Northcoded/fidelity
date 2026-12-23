@@ -173,9 +173,10 @@ function sleeve(stage) {
         .split(/\s+/)
         .map((w) => Object.assign(document.createElement("span"), { className: "word beat", textContent: w }));
       title.replaceChildren(...spans.flatMap((s) => [s, " "]));
+      const leading = parseFloat(getComputedStyle(title).getPropertyValue("--title-leading")) || 0.92;
       for (const size of [188, 164, 140, 116, 96, 76, 60]) {
         title.style.fontSize = size + "px";
-        if (title.scrollWidth <= 800 && title.scrollHeight <= size * 0.92 * 3 + 4) break;
+        if (title.scrollWidth <= 800 && title.scrollHeight <= size * leading * 3 + 4) break;
       }
       const lines = Map.groupBy
         ? Map.groupBy(spans, (s) => s.offsetTop)

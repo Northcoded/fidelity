@@ -1,6 +1,11 @@
 @font-face { font-family: Archivo; src: url(/fonts/archivo.woff2) format("woff2"); font-weight: 100 900; font-stretch: 62% 125%; }
 @font-face { font-family: Doto; src: url(/fonts/doto.woff2) format("woff2"); font-weight: 100 900; }
 
+@font-face { font-family: Fraunces; src: url(/fonts/fraunces.woff2) format("woff2"); font-weight: 100 900; }
+@font-face { font-family: Newsreader; src: url(/fonts/newsreader.woff2) format("woff2"); font-weight: 200 800; }
+@font-face { font-family: Shrikhand; src: url(/fonts/shrikhand.woff2) format("woff2"); }
+@font-face { font-family: Anton; src: url(/fonts/anton.woff2) format("woff2"); }
+
 :root { --ink: #141411; --ivory: #e5dfd0; --soft: #cfc6b4; --amber: #e3a04b; --phosphor: #82f5b3; --accent: var(--amber); --card: #2b2620; }
 html, body { margin: 0; height: 100%; background: #0b0b09; overflow: hidden; }
 [hidden] { display: none !important; }
@@ -29,7 +34,7 @@ html, body { margin: 0; height: 100%; background: #0b0b09; overflow: hidden; }
 .cover { position: absolute; left: 0; top: 0; width: 840px; height: 840px; object-fit: cover; transform-origin: 0 0; opacity: 0; }
 .intro { position: absolute; left: 1064px; top: 0; width: 800px; height: 1080px; display: flex; flex-direction: column; justify-content: center; }
 .intro .artist { font-size: 52px; line-height: 1.1; font-weight: 500; letter-spacing: -0.01em; }
-.intro .title { margin: 22px 0 0; line-height: 0.92; letter-spacing: -0.03em; word-spacing: 0.04em; font-stretch: 88%; font-weight: 900; }
+.intro .title { margin: 22px 0 0; font-family: var(--title-font, inherit); line-height: var(--title-leading, 0.92); letter-spacing: var(--title-tracking, -0.03em); word-spacing: 0.04em; font-stretch: var(--title-stretch, 88%); font-weight: var(--title-weight, 900); text-transform: var(--title-caps, none); }
 .intro .title .line { display: block; white-space: nowrap; }
 .intro .title .word { display: inline-block; }
 .intro .year { margin-top: 56px; font-size: 36px; line-height: 1.2; font-weight: 500; color: var(--soft); }
@@ -37,7 +42,7 @@ html, body { margin: 0; height: 100%; background: #0b0b09; overflow: hidden; }
 .beat.on { opacity: 1; transform: none; transition-duration: 0.12s, 0.55s, 0.6s; }
 .word.beat { transform: translateY(70px); }
 .word.beat.on { transform: none; }
-.word.beat.settled { font-weight: 600; }
+.word.beat.settled { font-weight: var(--title-settled, 600); }
 .card { position: absolute; left: 56px; bottom: 56px; max-width: 1200px; display: flex; gap: 28px; padding: 24px 52px 24px 24px; border-radius: 6px; background: var(--card); box-shadow: 0 24px 70px rgb(0 0 0 / 0.5); opacity: 0; clip-path: inset(-80px 70% -80px -80px); transition: opacity 0.6s, clip-path 0.8s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .card.on { opacity: 1; clip-path: inset(-80px); }
 .card .gap { width: 208px; height: 208px; flex: none; }
@@ -61,7 +66,7 @@ html, body { margin: 0; height: 100%; background: #0b0b09; overflow: hidden; }
 #lyrics .shade { position: absolute; inset: 0; background: linear-gradient(180deg, var(--card) 0, var(--card) 42%, transparent 82%); opacity: 0.8; }
 #lyrics .window { position: absolute; left: 112px; top: 90px; width: 1720px; height: 590px; overflow: hidden; -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 130px, #000 420px, transparent 590px); mask-image: linear-gradient(180deg, transparent 0, #000 130px, #000 420px, transparent 590px); }
 #lyrics .roll { position: absolute; left: 0; top: 176px; width: 1720px; transition: transform 0.7s cubic-bezier(0.3, 0.7, 0.1, 1); }
-#lyrics .roll > div { height: 124px; line-height: 124px; font-size: 88px; font-weight: 600; letter-spacing: -0.025em; white-space: nowrap; opacity: 0.55; transition: opacity 0.5s, color 0.5s; }
+#lyrics .roll > div { height: 124px; line-height: 124px; font-family: var(--words-font, inherit); font-stretch: var(--words-stretch, 100%); font-size: 88px; font-weight: var(--words-weight, 600); letter-spacing: -0.025em; white-space: nowrap; opacity: 0.55; transition: opacity 0.5s, color 0.5s; }
 #lyrics .roll > .past { opacity: 0.3; }
 #lyrics .roll > .now { opacity: 1; color: var(--accent); }
 

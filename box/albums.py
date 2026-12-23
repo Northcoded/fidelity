@@ -65,6 +65,7 @@ def read_answer(answer):
         "artist": track.get("subtitle", ""),
         "album": facts.get("Album") or "",
         "year": (facts.get("Released") or "")[:4],
+        "genre": (track.get("genres") or {}).get("primary") or "",
         "offset": match.get("offset"),
         "album_id": str(track.get("albumadamid") or ""),
         "picture": images.get("coverarthq") or images.get("coverart") or "",
@@ -168,6 +169,7 @@ class Library:
             "album": name,
             "artist": song["artist"] if same_artist(album["artist"], song["artist"]) else album["artist"],
             "year": (sleeve.get("releaseDate") or album["year"] or "")[:4],
+            "genre": next((t["primaryGenreName"] for t in (*tracks, sleeve) if t.get("primaryGenreName")), song.get("genre") or ""),
             "tracks": [{"title": tidy(t["trackName"]), "seconds": round((t.get("trackTimeMillis") or 0) / 1000), "artist": t.get("artistName") or ""} for t in tracks],
             "cover": self.cover(album["id"], name, song["artist"], sleeve.get("artworkUrl100") or album["picture"]) if picture else None,
         }
@@ -246,7 +248,7 @@ class Library:
         else:  # Apple doesn't have it: go with what Shazam said
             name = tidy(song["album"]) or song["title"]
             key = f"shazam-{plain(song['artist'])}-{plain(name)}"
-            album = {"id": key, "album": name, "artist": song["artist"], "year": song["year"], "tracks": [], "cover": self.cover(key, name, song["artist"], song["picture"]), "picture": song["picture"]}
+            album = {"id": key, "album": name, "artist": song["artist"], "year": song["year"], "genre": song.get("genre") or "", "tracks": [], "cover": self.cover(key, name, song["artist"], song["picture"]), "picture": song["picture"]}
         return album, others
 
     def correct(self, song, wrong, right):

@@ -13,12 +13,17 @@ export function lyricsView(root) {
       roll.replaceChildren(
         ...lines.map((l) => Object.assign(document.createElement("div"), { textContent: l.text || "♪" })),
       );
-      // Long lines get smaller rather than wrapping, so the scroll stays even.
+      this.fit();
+    },
+    // Long lines get smaller rather than wrapping, so the scroll stays even.
+    fit() {
       const was = root.hidden;
       root.hidden = false;
-      for (const line of roll.children)
+      for (const line of roll.children) {
+        line.style.fontSize = "";
         if (line.scrollWidth > 1700)
           line.style.fontSize = Math.max(44, Math.floor((88 * 1700) / line.scrollWidth)) + "px";
+      }
       root.hidden = was;
     },
     get any() {
