@@ -9,6 +9,8 @@
   /api/identify     what song is this clip?
   /api/album        which album is that song on, and which others could it be?
   /api/lyrics       words, in time with the music
+  /api/stage        what the page is showing, for phones used as a remote
+  /api/phones       the address a phone should open
   /api/names        may Fidelity name records? (off until you say yes)
 """
 import argparse
@@ -25,6 +27,7 @@ from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from box import remote
 from box.names import Names
+from box.phones import Phones
 
 # Behind a reverse proxy, say which address it has: FIDELITY_NAMES=fidelity.example.com
 OUR_NAMES = {"localhost", "127.0.0.1", *os.environ.get("FIDELITY_NAMES", "").replace(",", " ").lower().split()}
@@ -74,7 +77,7 @@ class Watcher:
 
     def __init__(self, app, covers, state, dev):
         self.app, self.covers, self.state, self.dev = app, covers, state, dev
-        self.keys, self.settings = [], 0  # buttons pressed on the TV's remote, and how often settings changed
+        self.sent, self.settings = [], 0  # buttons pressed on the remotes, and how often settings changed
         self.changed = threading.Condition()
         self.look()
 
@@ -91,9 +94,12 @@ class Watcher:
         with self.changed:
             self.changed.notify_all()
 
-    def press(self, key):
-        self.keys = [*self.keys[-20:], (time.time(), key)]
+    def send(self, event, data):
+        self.sent = [*self.sent[-20:], (time.time(), event, data)]
         self.wake()
+
+    def press(self, key):
+        self.send("key", key)
 
     def names_changed(self):
         self.settings += 1
@@ -108,7 +114,18 @@ class Watcher:
                 self.wake()
 
 
-def make_handler(app, covers, state, watcher, names, tv):
+def picture(app, covers, state, path):
+    """The file behind an address, if it really is inside the folder that address means. None otherwise."""
+    root, name = (covers, path[8:]) if path.startswith("/covers/") else (state / "library/art", path[5:]) if path.startswith("/art/") else (app, path[1:])
+    try:
+        root = root.resolve()
+        file = (root / name).resolve()
+        return file if file.is_relative_to(root) and file.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+def make_handler(app, covers, state, watcher, names, tv, phones):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -141,6 +158,8 @@ def make_handler(app, covers, state, watcher, names, tv):
                 return self.reply(list_records(covers))
             if path == "/api/names":
                 return self.reply(names.status())
+            if path == "/api/phones":
+                return self.reply(phones.invitation())
             if path == "/api/lyrics":
                 q = dict(parse_qsl(urlsplit(self.path).query))
                 return self.attempt(lambda: names.library.lyrics(q.get("artist", ""), q.get("title", ""), q.get("album", ""), int(float(q.get("seconds") or 0))))
@@ -149,14 +168,10 @@ def make_handler(app, covers, state, watcher, names, tv):
             if path in ("/", "/index.html"):
                 page = (app / "index.html").read_text(encoding="utf-8").replace("__VERSION__", app_version(app))
                 return self.reply(page.encode(), "text/html; charset=utf-8")
-            root, name = (covers, path[8:]) if path.startswith("/covers/") else (state / "library/art", path[5:]) if path.startswith("/art/") else (app, path[1:])
-            root = root.resolve()
+            file = picture(app, covers, state, path)
             try:
-                file = (root / name).resolve()
-                if not file.is_relative_to(root) or not file.is_file():
-                    raise FileNotFoundError
                 return self.reply(file.read_bytes(), mimetypes.guess_type(file.name)[0] or "application/octet-stream")
-            except (OSError, ValueError):
+            except (OSError, AttributeError):
                 return self.reply({"error": "Not found"}, status=404)
 
         do_HEAD = do_GET
@@ -171,7 +186,7 @@ def make_handler(app, covers, state, watcher, names, tv):
 
         def do_POST(self):
             size, most = int(self.headers.get("Content-Length") or 0), 2_000_000 if self.path == "/api/identify" else 50_000
-            if not self.local() or size > most or self.path not in ("/api/heartbeat", "/api/identify", "/api/album", "/api/names"):
+            if not self.local() or size > most or self.path not in ("/api/heartbeat", "/api/identify", "/api/album", "/api/names", "/api/stage", "/api/phones"):
                 self.close_connection = True
                 return self.reply({"error": "Not found"}, status=404)
             body = self.rfile.read(size)
@@ -186,6 +201,13 @@ def make_handler(app, covers, state, watcher, names, tv):
             if self.path == "/api/names":
                 names.allow(sent.get("allowed"))
                 return self.reply(names.status())
+            if self.path == "/api/stage":
+                phones.tell(sent)
+                return self.reply({"ok": True})
+            if self.path == "/api/phones":
+                if sent.get("forget"):
+                    phones.new_key()
+                return self.reply(phones.invitation())
             if self.path == "/api/album":
                 return self.attempt(lambda: self.album(sent))
             return self.heartbeat(sent)
@@ -233,10 +255,10 @@ def make_handler(app, covers, state, watcher, names, tv):
                     if sent["settings"] != watcher.settings:
                         sent["settings"] = watcher.settings
                         self.wfile.write(b"event: names\ndata: {}\n\n")
-                    for when, key in watcher.keys:
+                    for when, event, data in watcher.sent:
                         if when > key_time:
                             key_time = when
-                            self.wfile.write(f"event: key\ndata: {key}\n\n".encode())
+                            self.wfile.write(f"event: {event}\ndata: {data}\n\n".encode())
                     self.wfile.write(b": still here\n\n")
                     self.wfile.flush()
                     with watcher.changed:
@@ -247,11 +269,13 @@ def make_handler(app, covers, state, watcher, names, tv):
     return Handler
 
 
-def serve(app, covers, state, port, dev=False, host="127.0.0.1"):
+def serve(app, covers, state, port, dev=False, host="127.0.0.1", phone_port=8799):
     app, covers, state = Path(app), Path(covers), Path(state)
     watcher, tv = Watcher(app, covers, state, dev), {"state": "off"}
     names = Names(state, lambda: list_records(covers), watcher.names_changed)
-    server = ThreadingHTTPServer((host, port), make_handler(app, covers, state, watcher, names, tv))
+    phones = Phones(app, state, lambda path: picture(app, covers, state, path), watcher.send)
+    phones.start(phone_port)
+    server = ThreadingHTTPServer((host, port), make_handler(app, covers, state, watcher, names, tv, phones))
     server.daemon_threads = True
     if not dev:  # your computer's screen doesn't need one
         threading.Thread(target=remote.run, args=(watcher.press, tv), daemon=True).start()
@@ -266,8 +290,9 @@ if __name__ == "__main__":
     parser.add_argument("--state", required=True)
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--host", default="127.0.0.1", help="only a container needs another")
+    parser.add_argument("--phone-port", type=int, default=8799, help="where phones find their remote")
     options = parser.parse_args()
     try:
-        serve(options.app, options.covers, options.state, options.port, host=options.host).serve_forever()
+        serve(options.app, options.covers, options.state, options.port, host=options.host, phone_port=options.phone_port).serve_forever()
     except KeyboardInterrupt:
         pass

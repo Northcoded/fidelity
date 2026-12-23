@@ -49,6 +49,7 @@ html, body { margin: 0; height: 100%; background: #0b0b09; overflow: hidden; }
 
 /* Heritage scene */
 .phosphor { position: absolute; left: 80px; top: 846px; width: 1760px; height: 166px; box-sizing: border-box; padding: 0 44px; display: flex; align-items: center; justify-content: space-between; border-radius: 14px; background: #050705; box-shadow: inset 0 6px 22px #000, 0 0 0 2px #000; color: var(--phosphor); font-family: Doto, monospace; }
+.phosphor canvas { width: 864px; height: 118px; }
 .phosphor .big { font-size: 68px; line-height: 1; font-weight: 900; }
 .phosphor .small { max-width: 780px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 36px; line-height: 1.2; font-weight: 800; }
 .card .title { transition: opacity 0.3s, transform 0.3s; }
@@ -71,3 +72,9 @@ html, body { margin: 0; height: 100%; background: #0b0b09; overflow: hidden; }
 #menu .here { background: var(--accent); color: var(--ink); }
 #menu .here .changes::before { content: "‹"; margin-right: 18px; }
 #menu .here .changes::after { content: "›"; margin-left: 18px; }
+
+/* The code a phone scans */
+#invite { position: absolute; right: 56px; top: 56px; width: 640px; box-sizing: border-box; padding: 44px; border-radius: 14px; background: var(--card); box-shadow: 0 30px 90px rgb(0 0 0 / 0.6); font-size: 30px; line-height: 1.35; }
+#invite b { display: block; font-size: 44px; line-height: 1.1; font-weight: 600; letter-spacing: -0.02em; }
+#invite svg { display: block; width: 552px; height: 552px; margin: 28px 0; border-radius: 8px; background: var(--ivory); }
+#invite span { overflow-wrap: anywhere; color: var(--soft); }

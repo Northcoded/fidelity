@@ -18,13 +18,16 @@ jobs:
         run: docker build --build-arg VERSION=${{ github.sha }} -t ghcr.io/northcoded/fidelity:latest .
       - name: Try it
         run: |
-          docker run -d --name try -p 8798:8080 -e FIDELITY_NAMES=fidelity.example.com ghcr.io/northcoded/fidelity:latest
+          docker run -d --name try -p 8798:8080 -p 8799:8799 -e FIDELITY_NAMES=fidelity.example.com -e FIDELITY_ADDRESS=192.168.1.20 ghcr.io/northcoded/fidelity:latest
           for i in $(seq 20); do curl -fs localhost:8798/api/version && break; sleep 1; done
           curl -fs localhost:8798/api/version | grep -q ${{ github.sha }}
           curl -fs localhost:8798/ | grep -q "<title>Fidelity"
           curl -fs localhost:8798/api/names | grep -q '"ready": true'
           curl -fs -H "Host: fidelity.example.com" localhost:8798/api/records
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: elsewhere.example.com' localhost:8798/)" = 403
+          curl -fs localhost:8798/api/phones | grep -q 'http://192.168.1.20:8799/#'
+          curl -fs localhost:8799/ | grep -q "Fidelity remote"
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8799/api/stage)" = 401
           docker exec -i try python box/shazam.py < /dev/null | grep -q ready
           time docker stop try
           docker logs try

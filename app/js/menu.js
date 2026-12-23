@@ -1,5 +1,5 @@
 // The menu a TV remote drives: up and down choose a row, left and right change it, OK does the obvious thing.
-//   rows() gives [{ name, value, change(by) }]
+//   rows() gives [{ name, value, change(by), on }]; on is true or false for a switch
 export function menu(root, rows) {
   let at = 0,
     timer;
@@ -19,6 +19,7 @@ export function menu(root, rows) {
     );
   }
   const m = {
+    rows,
     get open() {
       return !root.hidden;
     },

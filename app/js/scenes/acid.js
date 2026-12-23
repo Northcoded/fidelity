@@ -103,6 +103,7 @@ export default {
           {
             name: "Favourite",
             value: loved(at) ? "Yes" : "No",
+            on: loved(at),
             change: () =>
               saved.set("favourites", loved(at) ? favourites().filter((f) => f !== name) : [...favourites(), name]),
           },

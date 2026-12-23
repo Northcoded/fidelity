@@ -20,10 +20,20 @@ function dial(canvas, tint) {
   const c = canvas.getContext("2d"),
     w = 1920,
     h = 1080,
+    // Drawn in 1920 x 1080 units, whatever the canvas really has.
+    k = canvas.height / h,
+    sheet = () => {
+      const s = document.createElement("canvas");
+      s.width = canvas.width;
+      s.height = canvas.height;
+      s.getContext("2d").scale(k, k);
+      return s;
+    },
     PX = w / 2,
     PY = 1500,
     R = 1130,
     SP = 0.69;
+  c.scale(k, k);
   let face, over;
   const X0 = 80,
     Y0 = 72,
@@ -40,9 +50,7 @@ function dial(canvas, tint) {
     x.roundRect(a, b, cc - a, d - b, r);
   }
   function build() {
-    face = document.createElement("canvas");
-    face.width = w;
-    face.height = h;
+    face = sheet();
     var x = face.getContext("2d");
     x.save();
     rr(x, X0, Y0, X1, Y1, 22);
@@ -169,9 +177,7 @@ function dial(canvas, tint) {
       x.restore();
     }
     // glass, recess and bezel, painted over the needle
-    over = document.createElement("canvas");
-    over.width = w;
-    over.height = h;
+    over = sheet();
     x = over.getContext("2d");
     x.save();
     rr(x, X0, Y0, X1, Y1, 22);
@@ -240,7 +246,7 @@ function dial(canvas, tint) {
       peak = Math.max(pos, peak - 0.1 * s);
     }
     c.clearRect(0, 0, w, h);
-    c.drawImage(face, 0, 0);
+    c.drawImage(face, 0, 0, w, h);
     c.save();
     rr(c, X0, Y0, X1, Y1, 22);
     c.clip();
@@ -251,7 +257,7 @@ function dial(canvas, tint) {
     needle(a, "#2a1204", 7, 17, 13, 0.18);
     needle(a, "#120a05", 6.5, 0, 0, 1);
     c.restore();
-    c.drawImage(over, 0, 0);
+    c.drawImage(over, 0, 0, w, h);
   };
 }
 
@@ -274,7 +280,7 @@ function spectrum(canvas) {
           top = Math.round(hold[i]) - 1 === j;
         c.fillStyle = "rgba(130,245,179," + (lit ? 0.62 + (0.38 * j) / rows : top ? 0.8 : 0.075) + ")";
         c.shadowColor = "rgba(130,245,179,.7)";
-        c.shadowBlur = lit || top ? 9 : 0;
+        c.shadowBlur = lit || top ? h / 13 : 0;
         c.fillRect(i * gx + gx * 0.14, h - (j + 1) * gy + gy * 0.2, gx * 0.72, gy * 0.58);
       }
     }
@@ -286,12 +292,13 @@ export default {
   name: "Heritage",
   height: 1080,
   energy: 0.35,
-  fixed: true, // always drawn at 1080p: it is cheap, and the lettering needs it
+  fixed: true, // never drawn at less than the screen has: it is cheap, and the lettering needs it
 
   create({ stage, canvas, signal, palette, record }) {
+    const k = canvas.height / 1080;
     stage.insertAdjacentHTML(
       "beforeend",
-      '<div class="phosphor"><div><div class="big"></div><div class="small"></div></div><canvas width="864" height="118"></canvas></div>',
+      `<div class="phosphor"><div><div class="big"></div><div class="small"></div></div><canvas width="${864 * k}" height="${118 * k}"></canvas></div>`,
     );
     const [big, small] = [".big", ".small"].map((s) => stage.querySelector(s));
     const meter = dial(canvas, palette === HOUSE ? null : css(palette.accent)),

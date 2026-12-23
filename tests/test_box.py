@@ -64,7 +64,7 @@ class Albums(unittest.TestCase):
         self.assertEqual([t["title"] for t in album["tracks"]], ["On the Run", "Time", "Money"])
         self.assertEqual(album["tracks"][1]["seconds"], 413)
         self.assertTrue((self.folder / "art" / album["cover"].split("/")[-1]).exists())
-        self.assertIn("1000x1000bb", self.internet.asked[-1])
+        self.assertIn("2000x2000bb", self.internet.asked[-1])
         self.assertNotIn("5", [o["id"] for o in others])
 
     def test_a_cover_in_your_folder_decides_it(self):

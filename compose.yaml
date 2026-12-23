@@ -5,8 +5,10 @@ services:
     container_name: fidelity
     restart: unless-stopped
     ports:
-      - "8798:8080"
+      - "8798:8080" # the TV
+      - "8799:8799" # phones, as a remote
     environment:
+      FIDELITY_ADDRESS: "" # this computer's address, for the phone remote: 192.168.1.20
       FIDELITY_NAMES: "" # its https address, if it has one: fidelity.example.com
     volumes:
       - fidelity:/data
