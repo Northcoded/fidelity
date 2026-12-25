@@ -12,14 +12,15 @@ const LENS = `varying vec2 v;uniform sampler2D c,d;uniform vec2 R;uniform float 
   float s0=soft(z);vec3 sum=col;float w=1.;for(int i=0;i<BLUR;i++){float k=sqrt((float(i)+.5+n*.6)/float(BLUR)),a=float(i)*2.39996+n*2.;vec2 u=v+vec2(cos(a)*R.y/R.x,sin(a))*k*.017;float zz=dep(u),q=soft(zz);if(zz>z)q=min(q,s0);float g=smoothstep(k-.12,k+.12,q);vec3 e=texture2D(c,u).rgb;sum+=e*g;w+=g;}
   gl_FragColor=vec4(sum/w*(1.-dark),1.);}`;
 const TRAIL = `varying vec2 v;uniform sampler2D now,old;uniform float t,wild,kick,snare,voice,silk;uniform vec2 R;float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+ vec3 lit(vec3 a,vec3 b){vec3 k=vec3(.3,.6,.1);float x=dot(a,k),y=dot(b,k)-.002;return mix(a,b,smoothstep(-.012,.012,y-x)*step(.0005,y));}
  void main(){vec2 A=vec2(R.x/R.y,1.),p=v-.5;float beat=floor(t*6.4);
   float row=floor(v.y*(14.+30.*h(vec2(beat,3.)))),tear=step(1.-.55*snare*wild,h(vec2(row,beat)))*(h(vec2(row,beat+9.))-.5)*.34*wild;vec2 q=v+vec2(tear,0.);
   vec3 c=texture2D(now,q).rgb;
   vec2 cell=floor(v*A*26.),drift=vec2(h(cell+beat)-.5,h(cell+beat+5.)-.5);
   float turn=.010*wild*sin(t*.7);vec2 w=(mat2(cos(turn),-sin(turn),sin(turn),cos(turn))*(p*A))/A*(1.-.012*wild-.03*kick*wild)+.5;
-  vec3 g=texture2D(old,w).rgb;w+=(g.rg-g.b)*.012*wild;vec3 trail=texture2D(old,w).rgb;
-  c=max(c,trail*(.66+.22*wild)*step(.02,wild));
-  c=max(c,texture2D(old,v).rgb*silk*.985-.002);float stuck=step(1.-(.05*wild+.50*snare)*wild*.8,h(cell+floor(t*3.2)*7.));c=mix(c,texture2D(old,v+drift*.05*wild).rgb,stuck*.88);
+  vec3 trail=texture2D(old,w).rgb*(.66+.22*wild)*step(.02,wild);
+  // Whichever is brighter, all of it. Taking the most of each colour would make ones that aren't on the cover.
+  c=lit(c,trail);c=lit(c,texture2D(old,v).rgb*silk*.985);float stuck=step(1.-(.05*wild+.50*snare)*wild*.8,h(cell+floor(t*3.2)*7.));c=mix(c,texture2D(old,v+drift*.05*wild).rgb,stuck*.88);
   gl_FragColor=vec4(min(c,vec3(3.)),1.);}`;
 
 export function lens(renderer, scene, camera, samples) {

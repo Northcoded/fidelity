@@ -7,8 +7,11 @@ import { study, tex, wall } from "./cover.js";
 import { grains } from "./grains.js";
 import { gaze, inside } from "./inside.js";
 import { lens } from "./lens.js";
+import { rise } from "./rise.js";
 import { room } from "./room.js";
+import { surface } from "./surface.js";
 import { RIDE, swarm } from "./swarm.js";
+import { words } from "./words.js";
 
 // The numbers are the shaders' names for the shapes. For each: camera height, distance, where it looks, and the floor.
 export const SHAPES = {
@@ -19,11 +22,11 @@ export const SHAPES = {
   tunnel: [4, 0, 52, 0, 0],
   sing: [5, 0.02, 60, -1, -25],
   hair: [6, 0.16, 72, 0, 0],
-  relief: [7, 0.08, 50, 0, -18.2],
-  city: [8, 0.62, 50, -1, -4.1],
-  tornado: [9, 0.08, 73, 0, -19.8],
-  planet: [10, 0.18, 52, 0, -18.5],
-  ocean: [11, 0.4, 72, -4, 0],
+  relief: [7, 0.08, 49, 0, -18.2],
+  city: [8, 0.6, 41, -2, -4.1],
+  tornado: [9, 0.08, 66, 0, -19.8],
+  planet: [10, 0.12, 43, 0, -17.6],
+  ocean: [11, 0.2, 50, 1, 0],
   build: [12, 0.05, 58, -1.5, -19.2],
   alive: [13, 0.05, 58, -1.5, -19.2],
   inside: [14, 0, 58, 0, 0],
@@ -31,11 +34,15 @@ export const SHAPES = {
 const [HOLE, TUNNEL, RELIEF, CITY, OCEAN, BUILD, ALIVE, INSIDE] = [3, 4, 7, 8, 11, 12, 13, 14];
 const FORMS = Object.values(SHAPES).sort((a, b) => a[0] - b[0]);
 
-// How finely the cover is cut: blocks across, grains across, corners of the photo's sheets across, shadow.
+// These six are one smooth skin (surface.js), the ones below BUILD that aren't are blocks (blocks.js).
+const SMOOTH = [0, 3, 4, 5, 10, 11];
+
+// How finely the cover is cut: blocks across, grains across, corners of the photo's sheets across, shadow, corners of the
+// smooth skin.
 const DETAIL = [
-  [200, 500, 299, 1024],
-  [320, 900, 511, 2048],
-  [440, 1400, 767, 2048],
+  [200, 500, 299, 1024, [300, 200]],
+  [320, 900, 511, 2048, [480, 300]],
+  [440, 1400, 767, 2048, [720, 420]],
 ];
 const SHARPEST = 1440; // lines drawn; a bigger screen gets these enlarged, which nobody sees in something that moves
 const PAST = 256, // how much of the last seconds the waves can reach back to
@@ -62,11 +69,15 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
   const past = new Uint8Array(PAST * 4),
     history = new T.DataTexture(past, PAST, 1, T.RGBAFormat);
   history.minFilter = history.magFilter = T.LinearFilter;
+  // The same with the corners taken off, for what is smooth: a drum is sudden, and would leave a crease.
+  const round_ = new Uint8Array(PAST * 4),
+    even_ = new T.DataTexture(round_, PAST, 1, T.RGBAFormat);
+  even_.minFilter = even_.magFilter = T.LinearFilter;
   // What every shader may use. A and B are the shapes it's going from and to, go is how far along that is.
   const U = Object.fromEntries(
     Object.entries({
-      cover: null, relief: null, spill: null, dark: 0, stay: 0, H: history, px: 1,
-      T: 0, go: 1, A: 0, B: 0, ta: 9, tb: 0, wild: 0, snare: 0, kick: 0, bass: 0, voice: 0, spin: 0, glow: 0,
+      cover: null, relief: null, spill: null, dark: 0, stay: 0, H: history, Hs: even_, px: 1,
+      T: 0, go: 1, A: 0, B: 0, ta: 9, tb: 0, wild: 0, snare: 0, kick: 0, bass: 0, voice: 0, spin: 0, glow: 0, lift: 0.5,
     }).map(([name, value]) => [name, { value }]), // prettier-ignore
   );
   const side = { value: 900 },
@@ -76,6 +87,9 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
     built = grains(U, scene, floor, side),
     herd = swarm(U, scene, floor, side),
     deep = inside(U, scene),
+    skin = surface(U, scene, floor),
+    sung = words(scene, canvas),
+    song = rise(),
     glass = lens(renderer, scene, cam, 2);
 
   // ---------- size and detail
@@ -94,9 +108,10 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
     const want = h >= 1080 ? 2 : h >= 720 ? 1 : 0;
     if (want === detail) return;
     detail = want;
-    const [cut, dots, sheet, shadow] = DETAIL[detail];
+    const [cut, dots, sheet, shadow, corners] = DETAIL[detail];
     solid.detail(cut);
     deep.detail(sheet);
+    skin.detail(...corners);
     side.value = dots;
     // The grains need no corners, only a count.
     seats.dispose();
@@ -133,14 +148,15 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
     const cover = new T.CanvasTexture(whole);
     cover.colorSpace = T.SRGBColorSpace;
     cover.wrapS = cover.wrapT = T.MirroredRepeatWrapping;
-    cover.generateMipmaps = false;
-    cover.minFilter = T.LinearFilter;
+    cover.minFilter = T.LinearMipmapLinearFilter;
+    cover.anisotropy = 8;
     U.cover.value?.dispose();
     U.cover.value = cover;
     study(whole, U);
     wall(whole, place.pal);
     known = false;
     amount = 0;
+    sung.settle(null);
     read(next.cover, ++reading, square);
   }
 
@@ -169,7 +185,11 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
     deep.u.D.value?.dispose();
     deep.u.Bk.value?.dispose();
     deep.u.D.value = sheet(512, (d) => front.forEach((v, i) => (d[i * 4] = half(v))));
+    // Past the edge of the sleeve it's read more and more coarsely.
+    deep.u.D.value.minFilter = T.LinearMipmapLinearFilter;
+    deep.u.D.value.generateMipmaps = true;
     deep.u.Bk.value = sheet(256, (d) => behind.forEach((v, i) => (d[i] = half(v))));
+    sung.settle(front);
     // The other shapes may know about depth too: it travels along with the relief, which is upside down.
     const relief = U.relief.value,
       { width: n, data } = relief.image;
@@ -221,9 +241,13 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
 
   function listen(dt, real) {
     const e = signal.env(0);
+    song.hear(signal, real);
+    U.lift.value = song.lift;
+    // A verse barely stirs it; a chorus gets everything there is.
+    const all = 0.45 + 0.85 * song.lift;
     voiceAt += (e.horn - voiceAt) * near(real, 0.12);
     played += ((signal.music ? 1 : 0) - played) * near(real, 0.8);
-    heard.kick = drum(e.kick);
+    heard.kick = clamp(drum(e.kick) * all + song.surge * 0.5);
     heard.hat = between(e.hat, 0.45, 1) * 0.7;
     heard.voice += (sing(e.horn) - heard.voice) * near(real, 9);
     heard.keys = e.pad * 0.6;
@@ -231,18 +255,39 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
     for (let i = 0; i < PAST; i++) {
       const p = signal.env(i * STEP),
         hat = between(p.hat, 0.45, 1) * 0.35;
-      past[i * 4] = 255 * Math.max(drum(p.kick), hat);
-      past[i * 4 + 1] = 255 * p.kick * 0.8;
+      past[i * 4] = 255 * clamp(Math.max(drum(p.kick), hat) * all);
+      past[i * 4 + 1] = 255 * clamp(p.kick * 0.8 * all);
       past[i * 4 + 2] = 255 * sing(p.horn);
       past[i * 4 + 3] = 255 * p.pad * 0.6;
     }
     history.needsUpdate = true;
+    ease(past, round_);
+    even_.needsUpdate = true;
     clock += dt;
     // Lean towards the record's own beat. Never jump, so a wrong guess doesn't show.
     const phase = signal.phase();
     if (phase >= 0) {
       const off = ((((clock / BEAT - phase) % 1) + 1.5) % 1) - 0.5;
       clock = Math.max(0, clock - off * BEAT * near(real, 1.5));
+    }
+  }
+  // A running average of a running average of a third.
+  const lane = new Float32Array(PAST);
+  function ease(from, to) {
+    for (let c = 0; c < 3; c++) {
+      for (let i = 0; i < PAST; i++) lane[i] = from[i * 4 + c];
+      for (let pass = 0; pass < 3; pass++) {
+        const R = 7;
+        let sum = lane[0] * (R + 1),
+          keep = [];
+        for (let i = 0; i < R; i++) sum += lane[i];
+        for (let i = 0; i < PAST; i++) {
+          keep.push(lane[i]);
+          sum += lane[Math.min(PAST - 1, i + R)] - (i > R ? keep[i - R - 1] : keep[0]);
+          lane[i] = sum / (2 * R + 1);
+        }
+      }
+      for (let i = 0; i < PAST; i++) to[i * 4 + c] = Math.min(255, lane[i] * 1.35);
     }
   }
   // How fast our time runs. Twice or half the tempo is the same beat, so take whichever suits; calm music gets the slower.
@@ -269,7 +314,7 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
 
   function step(dt, real) {
     listen(dt, real);
-    motion += dt;
+    motion += dt * (0.62 + 0.72 * song.lift);
     const { A, B, go } = U,
       to = B.value,
       from = A.value,
@@ -309,7 +354,8 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
       finished = smooth((beats - 15) / 5) * (1 - smooth((beats - 36) / 3));
 
     // Alive
-    if (to === ALIVE || (from === ALIVE && go.value < 1)) herd.step(glass.draw, dt, clock, k, to !== ALIVE, known);
+    if (to === ALIVE || (from === ALIVE && go.value < 1))
+      herd.step(glass.draw, dt, clock, song.surge > 0.9 ? 1 : k, to !== ALIVE, known);
     herd.u.seen2.value = to === ALIVE ? smooth(go.value * 1.8) : from === ALIVE ? 1 - smooth(go.value * 3) : 0;
     herd.flock.visible = herd.u.seen2.value > 0.01;
 
@@ -322,9 +368,28 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
     D.seen3.value = to === INSIDE ? smooth(go.value * 1.8) : from === INSIDE ? 1 - smooth(go.value * 3) : 0;
     deep.front.visible = D.seen3.value > 0.01 && Boolean(D.D.value);
     deep.behind.visible = deep.motes.visible = deep.front.visible && amount > 0.02;
+    for (const m of deep.beyond) m.visible = deep.behind.visible;
+    sung.step(real, singing());
 
-    // Blocks stand in for whatever isn't grains or sheets, and shrink to nothing where those take over.
-    const loose = (n) => n === BUILD || n === ALIVE || (n === INSIDE && Boolean(D.D.value));
+    // The smooth ones. They grow out of the flat cover, or straight out of each other.
+    const even = (n) => SMOOTH.includes(n),
+      face = skin.u;
+    face.a_.value = even(from) ? from : from === RELIEF || from >= BUILD || !even(to) ? RELIEF : to;
+    face.b_.value = even(to) ? to : face.a_.value;
+    face.mix_.value = even(to) ? go.value : 1;
+    face.ta_.value = U.ta.value;
+    face.tb_.value = even(to) ? U.tb.value : U.ta.value;
+    face.seen4.value = even(to)
+      ? even(from)
+        ? 1
+        : smooth(go.value * 2.4)
+      : even(from)
+        ? 1 - smooth(go.value * 2.2)
+        : 0;
+    skin.skin.visible = face.seen4.value > 0.01;
+
+    // Blocks are whatever isn't grains, sheets or skin, and shrink to nothing where those take over.
+    const loose = (n) => n === BUILD || n === ALIVE || even(n) || (n === INSIDE && Boolean(D.D.value));
     U.stay.value = loose(to) && !loose(from) ? 1 : 0;
     solid.size.value = loose(to)
       ? 1 - smooth((go.value - 0.18) * 1.75)
@@ -338,6 +403,7 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
     floor.value = ground || -60;
     solid.glass.visible = Boolean(ground) && solid.pieces.visible;
     built.under.visible = Boolean(ground) && built.points.visible;
+    skin.under.visible = Boolean(ground) && skin.skin.visible;
     herd.mirror.visible = herd.flock.visible && herd.u.mir.value > 0.02;
 
     // The room
@@ -351,6 +417,7 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
     sky.beat.value = punch;
     sky.spill.value = U.spill.value;
     sky.dark.value = U.dark.value;
+    sky.cover.value = U.cover.value;
 
     // The camera
     const ride = to === ALIVE ? RIDE[herd.now] : null,
@@ -361,13 +428,15 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
       round = to > RELIEF && to < BUILD;
     if (round) turn += dt * 0.13;
     const swing = to === TUNNEL ? 0.12 : to === BUILD ? 0.8 : !ride ? 1 : herd.now === 5 ? 0.14 : 1 + ride[4] * 1.2,
-      face = round
+      facing = round
         ? turn
-        : 0.42 * Math.sin(motion * 0.24) * swing +
+        : 0.42 * Math.sin(motion * 0.24) * swing * (0.45 + 0.9 * song.lift) +
           (ride && herd.now > 0 && herd.now < 4 ? 0.55 * Math.sin(herd.since * 0.62) : 0);
-    yaw += Math.atan2(Math.sin(face - yaw), Math.cos(face - yaw)) * near(dt, 2.2);
+    // Close and still while the song holds back, wide and restless when it opens up.
+    const wide = 0.88 + 0.2 * song.lift + 0.1 * song.surge;
+    yaw += Math.atan2(Math.sin(facing - yaw), Math.cos(facing - yaw)) * near(dt, 2.2);
     up += (height - up) * ease;
-    far += (distance - far) * ease;
+    far += (distance * (to === TUNNEL || to === HOLE ? 1 : wide) - far) * ease;
     aim += (look - aim) * ease;
     if (to === INSIDE) {
       // In no hurry: first it's simply the cover.
@@ -377,8 +446,10 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
       cam.lookAt(ax * open_, ay * open_, az * open_);
       cam.rotation.z += 0.03 * open_ * Math.sin(motion * 0.3);
       D.off.value = Math.min(1, Math.hypot(cam.position.x, cam.position.y, cam.position.z - 58) / 6);
-      G.focus.value += (focus - G.focus.value) * near(dt, 6);
-      G.open_.value = 0.75 * open_ * D.off.value;
+      // Words are there to be read, so the focus stays with them.
+      const read = sung.distance(cam.position);
+      G.focus.value += ((read || focus) - G.focus.value) * near(dt, read ? 3 : 6);
+      G.open_.value += ((read ? 0.22 : 0.5) * open_ * D.off.value - G.open_.value) * near(dt, 4);
     } else {
       const e = clamp(up + 0.05 * Math.sin(motion * 0.4), 0.03, 1.5),
         d = far * (1 - (0.045 - 0.028 * calm) * punch);
@@ -407,7 +478,7 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
     sky.to.value.set(-m[8], -m[9], -m[10]);
 
     // The lens
-    occlusion += ((loose(to) ? 0 : 1) - occlusion) * near(dt, 4);
+    occlusion += ((even(to) ? 0.55 : loose(to) ? 0 : 1) - occlusion) * near(dt, 4);
     G.ao.value = occlusion * (to === RELIEF ? 1 - go.value : 1);
     G.t.value = (motion * 7.13) % 1;
     const R = glass.trail;
@@ -415,7 +486,8 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
     R.kick.value = k;
     R.snare.value = heard.hat;
     R.voice.value = heard.voice;
-    R.wild.value = U.wild.value * 0.8;
+    // Tearing suits what is in pieces, not what is smooth.
+    R.wild.value = even(to) ? 0 : U.wild.value * 0.8;
     // Trails that light up a dark cover would hide the black pieces flying through them.
     const silk =
       to === ALIVE && go.value > 0.5
@@ -428,6 +500,8 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
   }
 
   const wildness = () => saved.get("wildness") ?? 0.6;
+  // Is this a moment when the words stand in the scene, and not in the corner?
+  const singing = () => U.B.value === INSIDE && sung.placed && amount > 0.55 && ages[INSIDE] > 4;
 
   // ---------- begin
 
@@ -461,6 +535,9 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
       after = wanted === BUILD ? null : wanted;
     },
     settle() {},
+    lyric: (text) => sung.say(text),
+    sings: singing,
+    moment: () => song.moment(),
     busy: () => after !== null && ages[BUILD] < 20 * BEAT,
     options: () =>
       U.B.value < RELIEF
@@ -476,6 +553,7 @@ export function living({ canvas, signal, record, saved, pace }, shape) {
       worker.terminate();
       reading++;
       herd.dispose();
+      sung.dispose();
       glass.dispose();
       renderer.dispose();
       renderer.forceContextLoss();

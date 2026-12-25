@@ -53,8 +53,12 @@ export function director(
       return held;
     },
     // Call every frame. Gives the id of a scene to change to, or null.
-    tick({ current, energy, likes, quiet, busy }) {
+    //   moment   "up" as the song breaks open, "down" as it falls back, otherwise nothing
+    tick({ current, energy, likes, quiet, busy, moment }) {
       const been = now() - since;
+      // A chorus is worth changing for, if this one has had a fair turn. So is the quiet after it.
+      if (moment && anytime && !held && !busy && been >= (current === first ? stay : least * 0.4))
+        return pick(current, moment === "up" ? 0.9 : 0.25, likes);
       if (held || busy || been < (current === first ? stay : least)) return null;
       if (!anytime && now() - began > FRESH && !(been > MOST && quiet)) return null;
       return pick(current, energy, likes);

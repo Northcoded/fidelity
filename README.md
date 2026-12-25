@@ -22,11 +22,12 @@ It starts with the Pi and keeps itself up to date. Covers are found for you. To 
 |---|---|
 | Left, Right | Change the visual |
 | Up, Down, OK | Open the menu: album, lyrics, details and more |
+| Blue or subtitle button, or L on a keyboard | Lyrics on or off |
 | Back | Close the menu |
 
 **Themes** give each kind of music its own lettering, pace and choice of visuals: jazz, soul, rock, electronic, hip-hop and acoustic. Fidelity picks one from the record, or you can choose in the menu. The colours always come from the cover.
 
-**Living Cover** is a second set of visuals, made from nothing but the album's cover: it builds itself out of particles, opens up into a scene you travel through, and becomes a city, a planet or a tornado, in its own colours. Choose **Set** in the menu. Left and right then stay inside that set. How far away things in a photo are is worked out on your own computer, once per cover.
+**Living Cover** is a second set of visuals, made from nothing but the album's cover: it builds itself out of particles, opens up into a scene you travel through, and becomes a city, a planet or a tornado, in its own colours. Where it can, it puts the words of the song in the scene itself, behind whatever stands in front. It holds back in a verse and opens up in a chorus. Choose **Set** in the menu. Left and right then stay inside that set. How far away things in a photo are is worked out on your own computer, once per cover.
 
 Living Cover and a few other visuals need a real graphics card, so a Pi doesn't show them.
 

@@ -37,7 +37,7 @@ On the Pi, `fidelity status` shows what's running and what it hears. `fidelity l
 | `app/js/director.js` | Decides when the visual changes by itself, and to what |
 | `app/js/scenes/` | The visuals that run on everything |
 | `app/js/scenes/heavy/` | The ones that need a real graphics card. A Pi never downloads them |
-| `app/js/scenes/heavy/living/` | The Living Cover set. One engine, `engine.js`, shows all its shapes, so they turn into each other |
+| `app/js/scenes/heavy/living/` | The Living Cover set. One engine, `engine.js`, shows all its shapes, so they turn into each other. `surface.js` has the smooth ones, `blocks.js` those in pieces, `rise.js` hears verses and choruses, `words.js` puts lyrics in the photo |
 | `app/js/themes.js` | A look for each kind of music: lettering, colour, pace, and which visuals suit it |
 | `app/phone/` | The remote, as a page for phones. Each visual needs a 400 x 250 picture here, named after its id |
 | `box/phones.py` | The phones' own server, the only part that answers to the network. Everything but the page itself needs the key in the code |
@@ -79,7 +79,7 @@ export default {
 
 `create` receives `{ stage, canvas, signal, palette, record }`. The canvas always fills the screen, so draw relative to its size. For ordinary page elements, add them to `stage`, which is 1920 × 1080 on every screen.
 
-A scene may also return `drop(record)`, called when the needle drops; `end()`, when the side ends; `settle(record)`, when it's opened while music is already playing; `track(title)`, when the next song on the record begins; and `dispose()`, to let go of anything it holds. While `busy()` returns true, lyrics stay out of its way. A scene that has `lyric(text)` gets the current line to show itself. `options()` adds rows to the menu, as `[{ name, value, change(by) }]`.
+A scene may also return `drop(record)`, called when the needle drops; `end()`, when the side ends; `settle(record)`, when it's opened while music is already playing; `track(title)`, when the next song on the record begins; and `dispose()`, to let go of anything it holds. While `busy()` returns true, lyrics stay out of its way. A scene that has `lyric(text)` gets the current line to show itself; if it only does so at times, `sings()` says whether this is one, and otherwise the line goes in the corner. `moment()` may return "up" or "down" once, as a song breaks open or falls back, and the director may change scenes on it. `options()` adds rows to the menu, as `[{ name, value, change(by) }]`.
 
 Set `energy` between 0 (calm) and 1 (lively) so the director knows when the scene suits the music. Set `resizes: true` if the scene copes with its canvas changing size while it runs; otherwise it's started again when the host lowers the resolution.
 

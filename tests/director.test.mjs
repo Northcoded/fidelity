@@ -102,3 +102,32 @@ test("a set that turns into itself may change in the middle of a song, and opens
   clock.t = 92;
   assert.ok(ask(next));
 });
+
+test("a chorus is worth changing for, once the one that's on has had a turn", () => {
+  const clock = { t: 0 },
+    set = [
+      ["build", 0.55],
+      ["planet", 0.25],
+      ["shatter", 0.95],
+    ].map(([id, energy]) => ({ id, energy })),
+    d = director(
+      set,
+      () => clock.t,
+      () => 0.5,
+      { first: "build", stay: 40, least: 50, anytime: true },
+    ),
+    ask = (current, moment, more) => d.tick({ current, energy: 0.5, quiet: false, busy: false, moment, ...more });
+  d.side();
+  clock.t = 30;
+  assert.equal(ask("build", "up"), null, "not while the record is being introduced");
+  clock.t = 41;
+  assert.equal(ask("build", "up"), "shatter", "something lively as it opens up");
+  d.changed("shatter");
+  clock.t = 50;
+  assert.equal(ask("shatter", "down"), null, "not straight away again");
+  clock.t = 63;
+  assert.equal(ask("shatter", "down"), "planet", "something calm as it falls back");
+  assert.equal(ask("shatter", "down", { busy: true }), null);
+  d.hold();
+  assert.equal(ask("shatter", "down"), null, "and never when someone chose what's on");
+});
