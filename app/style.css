@@ -69,7 +69,13 @@ html, body { margin: 0; height: 100%; background: #0b0b09; overflow: hidden; }
 #lyrics .roll > div { height: 124px; line-height: 124px; font-family: var(--words-font, inherit); font-stretch: var(--words-stretch, 100%); font-size: 88px; font-weight: var(--words-weight, 600); letter-spacing: -0.025em; white-space: nowrap; opacity: 0.55; transition: opacity 0.5s, color 0.5s; }
 #lyrics .roll > .past { opacity: 0.3; }
 #lyrics .roll > .now { opacity: 1; color: var(--accent); }
-/* Where the cover itself is the visual, nothing is laid over it: the line being sung, and the next, go in the corner. */
+/* Where the cover itself is the visual, nothing is laid over it. The card is only words, since the cover is right there. */
+.bare .card { left: 64px; bottom: 52px; max-width: 430px; padding: 0; background: none; box-shadow: none; text-shadow: 0 0 5px rgb(0 0 0 / 0.75), 0 3px 22px rgb(0 0 0 / 0.75); }
+.bare .card img, .bare .card .gap { display: none; }
+.bare .card .title { font-size: 40px; line-height: 1.12; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.bare .card .artist { font-size: 28px; }
+.bare .card .year { font-size: 22px; white-space: normal; color: var(--ivory); }
+/* The line being sung, and the next, go in the opposite corner. */
 .bare #lyrics .shade { display: none; }
 .bare #lyrics .window { left: auto; right: 72px; top: auto; bottom: 44px; height: 424px; transform: scale(0.56); transform-origin: 100% 100%; text-align: right; text-shadow: 0 0 5px rgb(0 0 0 / 0.9), 0 4px 26px rgb(0 0 0 / 0.9); -webkit-mask-image: linear-gradient(180deg, transparent 150px, #000 190px); mask-image: linear-gradient(180deg, transparent 150px, #000 190px); }
 

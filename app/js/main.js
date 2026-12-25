@@ -368,6 +368,7 @@ function direct() {
     likes: theme().likes,
     quiet,
     busy: live.scene !== scenes[wantScene] || live.run.busy?.(),
+    moment: live.run.moment?.(),
   });
   if (to) goTo(to, 0.9);
 }
@@ -446,7 +447,9 @@ function frame(now) {
     songBegan();
   }
   direct();
-  const line = words.show(follower?.position() ?? null, wantLyrics && !live.run.lyric && !live.run.busy?.());
+  // A scene may show the line itself, and one that only sometimes does says when.
+  const itself = live.run.lyric && (live.run.sings?.() ?? true),
+    line = words.show(follower?.position() ?? null, wantLyrics && !itself && !live.run.busy?.());
   live.run.lyric?.(wantLyrics ? line : "");
   $("card").classList.toggle(
     "on",
@@ -603,10 +606,14 @@ navigator.mediaDevices?.addEventListener("devicechange", () => {
 // ---------- the remote: a TV's own, a USB one, or a keyboard
 
 const onOff = (v) => (v ? "On" : "Off");
+function toggleLyrics() {
+  saved.set("lyrics", (wantLyrics = !wantLyrics));
+}
 const menu = makeMenu($("menu"), () => [
   ...(sets.living.length ? [{ name: "Set", value: SETS[here()], change: changeSet }] : []),
   { name: "Visual", value: scenes[wantScene].name, change: changeScene },
   ...(live?.run.options?.() || []),
+  { name: "Lyrics", value: onOff(wantLyrics), on: wantLyrics, change: toggleLyrics },
   {
     name: "Change by itself",
     on: directing,
@@ -623,12 +630,6 @@ const menu = makeMenu($("menu"), () => [
         change: changeAlbum,
       }
     : { name: "Record", value: chosen() ? chosen().album : "None", change: changeRecord },
-  {
-    name: "Lyrics",
-    value: onOff(wantLyrics),
-    on: wantLyrics,
-    change: () => saved.set("lyrics", (wantLyrics = !wantLyrics)),
-  },
   {
     name: "Name my records",
     value: onOff(naming.allowed),
@@ -659,6 +660,7 @@ function press(key) {
   if (menu.open) return menu.key(key);
   if (asking() && (key === "ok" || key === "back")) return askNaming(key === "ok");
   if (key === "left" || key === "right") changeScene(key === "right" ? 1 : -1);
+  else if (key === "lyrics") (toggleLyrics(), tip(`Lyrics ${onOff(wantLyrics).toLowerCase()}`, 1500));
   else if (key === "info") ((details = !details), saved.set("details", details), drawDetails());
   else if (key !== "back") menu.show();
 }
@@ -676,6 +678,9 @@ const KEYS = {
   ContextMenu: "menu",
   m: "menu",
   i: "info",
+  l: "lyrics",
+  Subtitle: "lyrics",
+  ColorF3Blue: "lyrics",
 };
 addEventListener("keydown", (e) => {
   if (!KEYS[e.key] || e.ctrlKey || e.altKey || e.metaKey) return;

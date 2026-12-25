@@ -118,7 +118,10 @@ export function layers(y, rgb, cs) {
       Math.max,
     ).map((v, k) => v + base[(k / w) | 0]),
     up = E(
-      Float32Array.from(sm, (v, k) => (v - O[k] > 0.05 ? 1 : 0)),
+      // A small step in nearness is a long way when it's far off, so ask how much further away it would end up, too.
+      Float32Array.from(sm, (v, k) =>
+        v - O[k] > 0.05 || (0.2 + v * 1.25) / (0.2 + Math.max(0, O[k]) * 1.25) > 1.09 ? 1 : 0,
+      ),
       w,
       6,
       Math.max,

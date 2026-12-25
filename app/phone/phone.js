@@ -115,8 +115,11 @@ function row({ name, value, on }) {
 
 function visuals() {
   // Which set of visuals comes first: it decides what the pictures below it are.
-  const set = stage.rows.find((r) => r.name === "Set");
+  const set = stage.rows.find((r) => r.name === "Set"),
+    // And lyrics are what gets switched most, so they're up here too.
+    lyrics = stage.rows.find((r) => r.name === "Lyrics");
   return [
+    lyrics && row(lyrics),
     set && row(set),
     el(
       "div",
@@ -136,7 +139,7 @@ function visuals() {
         send({ do: "albums" });
         draw();
       }),
-    el("div", {}, ...stage.rows.filter((r) => r !== set).map(row)),
+    el("div", {}, ...stage.rows.filter((r) => r !== set && r !== lyrics).map(row)),
   ];
 }
 
