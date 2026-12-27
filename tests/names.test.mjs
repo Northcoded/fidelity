@@ -56,7 +56,7 @@ test("names the record after two matching answers, then follows it", async () =>
   await r.run(200);
   assert.deepEqual(
     r.log.filter((l) => !l.startsWith("ask")),
-    ["expect One 5", "album One 9", "soon Two 9", "track Two 103"],
+    ["expect One 4", "album One 8", "soon Two 8", "track Two 103"],
   );
   assert.ok(r.log.filter((l) => l.startsWith("ask")).length <= 4, `asked too often: ${r.log}`);
   assert.ok(Math.abs(r.f.position() - (200 - 101)) < 1.5, `${r.f.position()}`);
@@ -66,7 +66,7 @@ test("a record it knows needs only one answer", async () => {
   const r = room((t) => song("One", t - 11), true);
   r.listener.music = true;
   await r.run(10);
-  assert.ok(r.log.includes("album One 5"), `${r.log}`);
+  assert.ok(r.log.includes("album One 4"), `${r.log}`);
 });
 
 test("the next song is there as soon as it begins", async () => {
@@ -164,7 +164,7 @@ test("a pause makes it listen again, and the end of the side forgets", async () 
   await r.run(60);
   r.listener.gaps++;
   await r.run(10);
-  assert.ok(r.log.includes("track Two 65"), `${r.log}`);
+  assert.ok(r.log.includes("track Two 64"), `${r.log}`);
   r.listener.music = false;
   await r.run(2);
   assert.equal(r.f.album, null);
@@ -176,4 +176,19 @@ test("titles match across editions, accents and guests", () => {
   assert.equal(plain("The Boxer"), plain("Boxer"));
   assert.equal(plain("(Untitled)"), "(untitled)");
   assert.notEqual(plain("東京"), plain("大阪"));
+});
+
+test("silence suppresses lookups and a gap discards the old candidate", async () => {
+  const r = room(() => song("One", 0));
+  Object.assign(r.listener, {music:true, db:-70, floor:-60});
+  await r.run(8);
+  assert.deepEqual(r.log, []);
+  Object.assign(r.listener, {db:-20, gaps:1});
+  await r.run(4);
+  assert.ok(r.log.includes("ask 12"));
+  r.listener.gaps++;
+  await r.run(4);
+  assert.equal(r.f.album, null);
+  await r.run(4);
+  assert.equal(r.f.album, ALBUM);
 });

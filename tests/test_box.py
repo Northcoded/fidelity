@@ -81,6 +81,15 @@ class Albums(unittest.TestCase):
         self.assertEqual(again.album_for({**SONG, "title": "Money"})[0]["id"], "6")
         self.assertEqual(self.internet.asked, [])  # known records need no internet
 
+    def test_correction_wins_even_after_replaying_the_original(self):
+        library = self.library(*self.ROWS)
+        original, others = library.album_for(SONG)
+        library.correct(SONG, original["id"], next(o for o in others if o["id"] == "6"))
+        library.remember(original)
+        again = albums.Library(self.folder, lambda: [], self.internet)
+        self.assertEqual(again.album_for(SONG)[0]["id"], "6")
+        self.assertEqual(again.album_for({**SONG, "title": "Money"})[0]["id"], "1")
+
     def compilation(self):
         """Three songs, their own albums, and two collections with the same songs in a different order."""
         library = self.library()

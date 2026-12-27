@@ -39,11 +39,15 @@ Living Cover and a few other visuals need a real graphics card, so a Pi doesn't 
 
 **Now playing** defaults to Automatic. The card stays for a minute after a song is identified or changes. When naming is off, a detected gap starts the next minute. Periodic shows 15 seconds every two minutes, Always keeps it visible and Minimal waits for you. Press OK to bring a hidden card back for 15 seconds. Up or Down always opens the menu during playback.
 
+**Turntable** puts the sleeve next to the deck. Choose Walnut, Aluminium or Ebony under **Plinth**, and Black, Amber, Jade or Ruby under **Pressing**. The arm follows known track durations and side marks, with a twenty-minute fallback when timing is unavailable. Lyrics appear one line at a time above the deck.
+
 **Record** keeps its original reveal. As the card fades, a spinning centre label uses the cover and a pickup sweeps over the grooves. The arm approximates a twenty-minute side. Choose Original, Amber or Smoke under Vinyl. Reel to reel and Cassette follow the music with moving spools. VU meters respond to low and high sounds from the same microphone.
 
 **Idle** switches to a dim clock and the last available cover after 90 seconds of silence. Choose Black to blank the picture or Visual to keep rendering. Listening continues. Music or remote input wakes the screen.
 
 The Pi kiosk targets 30 fps. It samples playback after warm-up, remembers reduced resolution per effect for the current release, and keeps menu text sharp. If an automatic effect remains below 19 fps at the minimum resolution, VU meters take over. You can still choose effects manually. The phone's Visuals tab shows frame rate and rendering height. Use Details on the TV for a closer look.
+
+**Test visuals** cycles through the Pi effects and returns to your selection. Press Back to stop. In Clock mode the Pi also tries unmeasured visuals after 25 seconds of quiet on a new release. Music stops this automatic test immediately. A manual run can test during music and resets previous results. The phone’s Visuals tab and `~/.local/bin/fidelity status` show the median of three one-second samples after warm-up. Quiet results are provisional. Playback measurements take priority.
 
 ### Recovery and optional Pi settings
 
@@ -75,9 +79,11 @@ A container has no TV remote support; use a phone or a keyboard. Your own covers
 
 ## Naming records
 
-The first time you play something, Fidelity asks whether it may name your records. If you say yes, it sends clips of up to 10 seconds to Shazam: two when the music starts, then one now and then to keep its place. Clips are never saved. Say no, and nothing about the music leaves your house; you can choose the cover yourself.
+The first time you play something, Fidelity asks whether it may name your records. If you say yes, it sends clips of up to 10 seconds to Shazam: the first after about three seconds of music, a second to confirm a new match, then occasional checks to keep its place. Clips are never saved. Say no, and nothing about the music leaves your house; you can choose the cover yourself.
 
-If it picks the wrong album, choose another in the menu. It remembers.
+If it picks the wrong album, choose another in the menu. Fidelity remembers that choice for the song even after you play a different release containing it.
+
+**Side A?** indicates an estimate. A stop near the end of a track followed within four minutes by the next track on the same album can suggest a flip. To correct it, use **Side starts here** during the first song of a side and choose the letter with Left or Right. Marks stay in the TV browser for that album. Pressings with the same catalogue ID share marks.
 
 Recognition uses [ShazamIO](https://github.com/shazamio/ShazamIO), which isn't made or approved by Shazam or Apple and may stop working. Track lists and covers come from Apple's public catalogue, and lyrics from [LRCLIB](https://lrclib.net).
 

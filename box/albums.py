@@ -117,7 +117,17 @@ class Library:
             self.asked.append(time.time())
         return json.loads(self.get(f"https://itunes.apple.com/{what}?{urllib.parse.urlencode({**query, 'entity': 'song', 'country': 'US'})}"))["results"]
 
+    @staticmethod
+    def song_key(song):
+        def key(value):
+            return plain(value) or tidy(value).casefold()
+        return [key(song["artist"]), key(song["title"])]
+
     def already_played(self, song):
+        key = self.song_key(song)
+        for album in self.played:
+            if key in album.get("picks", []):
+                return album
         for album in self.played:
             if has(album, song) is not None:
                 return album
@@ -215,7 +225,7 @@ class Library:
             if not answer:
                 return None
             album, others = answer
-        self.played = [a for a in self.played if a["id"] != wrong or wrong == album["id"]]
+        self.played = [a for a in self.played if a.get("picks") or a["id"] != wrong or wrong == album["id"]]
         self.remember(album)
         return album, others
 
@@ -252,13 +262,23 @@ class Library:
         return album, others
 
     def correct(self, song, wrong, right):
-        """You said it's a different album. That one is remembered, and the wrong one forgotten."""
+        """You said it's a different album. Keep the choice even when another release is played later."""
         album = {**self.open(right, song), "picture": right["picture"]}
-        self.played = [a for a in self.played if a["id"] != wrong]
+        key = self.song_key(song)
+        for other in self.played:
+            if key in other.get("picks", []):
+                other["picks"].remove(key)
+        album["picks"] = [key]
         self.remember(album)
         return album
 
     def remember(self, album):
+        for old in self.played:
+            if old["id"] == album["id"]:
+                for key in old.get("picks", []):
+                    if key not in album.setdefault("picks", []):
+                        album["picks"].append(key)
+                break
         self.played = [album, *(a for a in self.played if a["id"] != album["id"])][:2000]
         self.folder.mkdir(parents=True, exist_ok=True)
         fresh = self.folder / "albums.json.new"

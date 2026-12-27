@@ -52,3 +52,4 @@ p { margin: 6px 0 0; color: var(--soft); }
 .pair .wide { text-align: center; }
 button:active { opacity: 0.6; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+.visuals small { display:block; margin-top:5px; font-size:11px; opacity:.8; font-variant-numeric:tabular-nums; }

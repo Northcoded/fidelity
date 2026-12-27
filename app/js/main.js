@@ -11,6 +11,8 @@ import { loadRecords, prepare } from "./records.js";
 import { invite } from "./invite.js";
 import { fontsFor, themeFor, THEMES, treat, wear } from "./themes.js";
 
+import { benchmark, sample } from "./benchmark.js";
+import { sides } from "./sides.js";
 import { cardTimer, pacer, tune } from "./listening.js";
 
 const $ = (id) => document.getElementById(id);
@@ -49,6 +51,11 @@ const depth =
 const scenes = await load(!modest, depth);
 
 const card = cardTimer(), due = pacer(), skipped = new Set();
+const timing = benchmark(saved, version), vinyl = sides(saved);
+for (const [id, row] of Object.entries(timing.data.rows)) {
+  if (row.fps < 19 && id !== "vu" && (row.height <= 360 || scenes.find(s => s.id === id)?.fixed)) skipped.add(id);
+}
+let sweep = null, autoTried = false;
 const options = { "Now playing": ["Automatic", "Periodic", "Always", "Minimal"], "Idle": ["Clock", "Black", "Visual"] };
 const settings = Object.fromEntries(Object.entries(options).map(([key, values]) => {
   const old = saved.get(key);
@@ -57,7 +64,7 @@ const settings = Object.fromEntries(Object.entries(options).map(([key, values]) 
 let awakeUntil = 0, idle = false, lastCover = "", minute = -1;
 function rest(now, music) {
   const mode = settings.Idle;
-  idle = !music && mode !== "Visual" && now > Math.max(quietSince + 90000, awakeUntil) && !menu.open && !invitation.open;
+  idle = !sweep && !music && mode !== "Visual" && now > Math.max(quietSince + 90000, awakeUntil) && !menu.open && !invitation.open;
   const panel = $("idle");
   panel.classList.toggle("on", idle);
   if (!idle) return;
@@ -178,6 +185,31 @@ function changeTheme(by) {
   });
 }
 
+function updateSide() {
+  if (!named || !follower?.album) return;
+  const mark = vinyl.track(follower.album, follower.index, follower.position(), performance.now()/1000);
+  named.side = mark ? "Side " + mark.letter + (mark.estimated ? "?" : "") : "";
+}
+function playhead() {
+  const mark = vinyl.read(), position = follower?.position();
+  if (!mark || position == null || !follower?.album) return null;
+  const lengths = follower.album.tracks.slice(mark.start, mark.end).map(t => t.seconds);
+  if (!lengths.length || !lengths.every(n => n > 0)) return null;
+  const sum = (a,b) => a+b;
+  return Math.max(0,Math.min(1,(lengths.slice(0,mark.index-mark.start).reduce(sum,0)+position)/lengths.reduce(sum,0)));
+}
+function markSide(by) {
+  const labels = ["Clear", ..."ABCDEFGH"];
+  const here = vinyl.read();
+  if (!here || !named) return;
+  const at = labels.indexOf(here.letter);
+  vinyl.mark(labels[(at + by + labels.length) % labels.length]);
+  updateSide();
+  card.song(performance.now());
+  dress();
+  live?.run.side?.(named);
+}
+
 function dress() {
   const r = current(),
     colours = readable(r?.palette || HOUSE);
@@ -190,7 +222,7 @@ function dress() {
   picture.style.visibility = r.image ? "visible" : "hidden";
   title.textContent = r.track || r.album;
   artist.textContent = r.artist;
-  year.textContent = [r.track && r.album, r.year].filter(Boolean).join(", ");
+  year.textContent = [r.track && r.album, r.year, r.side].filter(Boolean).join(", ");
 }
 
 // A different record: let the scene reveal it, or start the scene again in its colours.
@@ -198,7 +230,9 @@ function present() {
   card.song(performance.now());
   dress();
   if (!live) return;
+  if (sweep) return;
   if (live.scene !== wanted()) goTo(scenes[wantScene].id, 0.5, true);
+  else if (live.run.artwork) live.run.artwork(current());
   else if (live.run.drop) input.listener.music && live.run.drop(pictured());
   else show();
 }
@@ -223,6 +257,7 @@ function startNaming() {
       if (follower?.album !== album) return; // it changed while the picture loaded
       named = r;
       r.track = follower.song.title;
+      updateSide();
       present();
       sing();
     },
@@ -231,6 +266,8 @@ function startNaming() {
       if (!named) return;
       card.song(performance.now());
       named.track = song.title;
+      updateSide();
+      live?.run.side?.(named);
       dress();
       live?.run.track?.(song.title);
       songBegan();
@@ -263,14 +300,18 @@ async function changeAlbum(by, pick) {
       : others[(others.findIndex((o) => o.id === album.id) + by + others.length) % others.length];
     if (!next) return;
     const right = await source.correct(song, album.id, next);
-    if (follower.album !== album) return;
+    if (follower?.album !== album || follower.song !== song) return;
     follower.correct(right, others);
     const r = { ...right, genre: right.genre || follower.song.genre, track: follower.song.title };
     if (r.cover) await prepare(r);
     else r.palette = HOUSE;
     await fontsFor(themeFor(wantTheme, r.genre));
+    if (follower?.album !== right) return;
     named = r;
+    r.track = follower.song.title;
+    updateSide();
     present();
+    sing();
   } catch (e) {
     tip("Couldn’t change the album: " + e.message);
   } finally {
@@ -297,6 +338,7 @@ const words = lyricsView($("lyrics"));
 // ---------- scenes
 
 function stopScene() {
+  $("stage").classList.remove("deck");
   $("idle").classList.remove("on");
   idle = false;
   live?.run?.dispose?.();
@@ -338,6 +380,7 @@ function show(needle = false) {
       stage: $("scene"),
       canvas,
       signal: input.listener,
+      playhead,
       palette: record?.palette || HOUSE,
       record,
       saved,
@@ -354,7 +397,10 @@ function show(needle = false) {
     wantScene = 0;
     return show(needle);
   }
-  live = { scene, run, canvas, height, full, slow: 0, warm: 3 };
+  live = { scene, run, canvas, height, full, slow: 0, warm: 3, sample: sample() };
+  frames = 0;
+  since = performance.now();
+  $("stage").classList.toggle("deck", scene.id === "turntable");
   $("stage").classList.toggle("bare", Boolean(scene.needs?.cover));
   if (music) needle ? run.drop?.(pictured()) : run.settle?.(pictured());
 }
@@ -390,9 +436,57 @@ function goTo(id, seconds, needle = false) {
   }, seconds * 1000);
 }
 
+// Use the real renderer in the kiosk. Leave the saved selection and director alone.
+function startSweep(manual) {
+  if (sweep) return endSweep(false);
+  if (!live || changing || asking()) return;
+  menu.hide();
+  autoTried = true;
+  const queue = sets.originals.filter(s => manual || !timing.data.rows[s.id]).map(s => s.id);
+  if (!queue.length) return timing.done();
+  if (manual) {
+    timing.reset();
+    skipped.clear();
+    for (const id of queue) saved.set("height." + id, null);
+  }
+  sweep = { queue, count: queue.length, previous: scenes[wantScene].id, manual };
+  nextSample();
+}
+function nextSample() {
+  const id = sweep.queue.shift();
+  if (!id) return endSweep(true);
+  wantScene = scenes.findIndex(s => s.id === id);
+  if (wantScene < 0) return nextSample();
+  show();
+  tip(`Testing ${sweep.count - sweep.queue.length}/${sweep.count} · ${live.scene.name} · Back to stop`, 30000);
+}
+function endSweep(complete) {
+  const {previous} = sweep;
+  sweep = null;
+  if (complete) timing.done();
+  wantScene = Math.max(0, scenes.findIndex(s => s.id === previous));
+  if (live) show();
+  tip(complete ? "Visual test complete · Results in the phone remote" : "Visual test stopped");
+}
+function measure() {
+  if (!modest || document.hidden || changing || menu.open || idle || live.run.busy?.()) return;
+  const measured = live.sample(fps);
+  if (measured == null) return;
+  const {scene, height} = live;
+  timing.record(scene.id, measured, height, input.listener.music);
+  if (measured >= 25 && input.listener.music) skipped.delete(scene.id);
+  if (!sweep) return;
+  if (measured < 25 && !scene.fixed && height > 360) {
+    saved.set("height." + scene.id, {version, height:tune(height,measured,true)});
+    show();
+    return;
+  }
+  if (measured < 19 && scene.id !== "vu") skipped.add(scene.id);
+  nextSample();
+}
 function direct() {
   const l = input.listener;
-  if (!directing || changing || menu.open || !l.music) return;
+  if (sweep || !directing || changing || menu.open || !l.music) return;
   const quiet = l.env(0).pad < 0.25;
   const to = crew().tick({
     current: scenes[wantScene].id,
@@ -445,7 +539,7 @@ function keepSmooth() {
   }
   saved.set("height." + (live.scene.engine || live.scene.id), { version, height });
   if (live.scene.resizes)
-    (Object.assign(live, { height, slow: 0, warm: 3 }),
+    (Object.assign(live, { height, slow: 0, warm: 3, sample: sample() }),
       (live.canvas.height = height),
       (live.canvas.width = (height * 16) / 9));
   else show();
@@ -466,19 +560,28 @@ function frame(now) {
   const dt = last ? Math.min(.1, (now - last) / 1000) : 0,
     { listener } = input;
   last = now;
+  if (sweep && !sweep.manual && listener.music) endSweep(false);
+  if (modest && !autoTried && !timing.data.complete && !input.demo && !listener.music &&
+      now - quietSince > 25000 && now - quietSince < 35000 && !document.hidden &&
+      settings.Idle === "Clock" && !menu.open && !invitation.open && !changing && now > awakeUntil)
+    startSweep(false);
   if (listener.music !== wasMusic) {
     wasMusic = listener.music;
+    live.sample = sample();
     if (wasMusic) {
       card.song(now);
       $("tip").classList.remove("on");
       named = null;
       dress();
-      const first = crew().side();
-      if (directing && scenes[wantScene].id !== first) goTo(first, 0.5, true);
+      const opening = crew().side();
+      const first = opening === "record" && saved.get("scene") === "turntable" ? "turntable" : opening;
+      if (!sweep && directing && scenes[wantScene].id !== first) goTo(first, 0.5, true);
       else live.run.drop?.(pictured());
       if (naming.allowed == null && !input.demo)
         tip("Name your records? Short clips go to Shazam and are never kept.  OK: yes   Back: no", 1e9);
     } else {
+      const position = follower?.position(), length = follower?.song?.seconds;
+      vinyl.stop(length && position != null ? length-position : null, now/1000);
       quietSince = now;
       live.run.end?.();
       words.set([]);
@@ -516,7 +619,8 @@ function frame(now) {
   if (now - since < 1000) return;
   fps = (1000 * frames) / (now - since);
   [frames, since] = [0, now];
-  keepSmooth();
+  measure();
+  if (!sweep) keepSmooth();
   drawDetails();
   menu.draw();
   // A new version waits for the side to end.
@@ -649,6 +753,7 @@ function retryMic(delay) {
   }, delay);
 }
 function trouble(e) {
+  if (sweep) endSweep(false);
   stopScene();
   menu.hide();
   follower = null;
@@ -677,6 +782,8 @@ const menu = makeMenu($("menu"), () => [
   ...(sets.living.length ? [{ name: "Set", value: SETS[here()], change: changeSet }] : []),
   { name: "Visual", value: scenes[wantScene].name, change: changeScene },
   ...(live?.run.options?.() || []),
+  ...(modest ? [{ name: "Test visuals", value: sweep ? "Stop" : "Run", change: () => startSweep(true) }] : []),
+  ...(named && vinyl.read() ? [{ name: "Side starts here", value: named.side, change: markSide }] : []),
   ...Object.entries(options).map(([name, values]) => ({
     name, value: settings[name], change(by) {
       settings[name] = values[(values.indexOf(settings[name]) + by + values.length) % values.length];
@@ -718,6 +825,7 @@ const menu = makeMenu($("menu"), () => [
 ]);
 
 function press(key) {
+  if (sweep) return endSweep(false);
   awakeUntil = performance.now() + 15000;
   if (!$("screen").hidden) {
     const buttons = [...$("screen").querySelectorAll("button")],
@@ -772,6 +880,7 @@ function beat() {
     version,
     ok: true,
     idle,
+    timings: modest ? timing.data.rows : undefined,
     fps: idle ? 0 : Math.round(fps),
     scene: live?.scene.id,
     height: live?.height,
@@ -838,6 +947,7 @@ function whatIsOn() {
     asking: Boolean(live) && asking(),
     music: Boolean(input?.listener.music),
     record: r && { title: r.track || r.album, artist: r.artist, album: r.album, year: r.year, cover: r.cover },
+    timings: modest ? timing.data.rows : undefined,
     diagnostics: live && (idle ? "Idle" : Math.round(fps) + " fps · " + live.height + "p"),
     visual: scenes[wantScene].id,
     visuals: sets[here()].map(({ id, name }) => ({ id, name })),
@@ -870,9 +980,11 @@ const BUTTONS = {
   scene({ id }) {
     if (!live || !scenes.some((s) => s.id === id)) return;
     awakeUntil = performance.now() + 15000;
+    if (sweep) endSweep(false);
     choose(id);
   },
   row({ name, by }) {
+    if (sweep && name !== "Test visuals") endSweep(false);
     awakeUntil = performance.now() + 15000;
     if (!live || NOT_ON_PHONES.includes(name)) return;
     menu

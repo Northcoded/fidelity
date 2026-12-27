@@ -115,6 +115,9 @@ function row({ name, value, on }) {
   );
 }
 
+function describe({fps, height, playing}) {
+  return [fps + " fps", height + "p", fps < 25 ? "Slow" : "", playing ? "" : "Quiet"].filter(Boolean).join(" · ");
+}
 function visuals() {
   // Which set of visuals comes first: it decides what the pictures below it are.
   const set = stage.rows.find((r) => r.name === "Set"),
@@ -133,6 +136,7 @@ function visuals() {
           { type: "button", "aria-pressed": id === stage.visual, onclick: () => send({ do: "scene", id }) },
           el("img", { src: `/phone/${id}.jpg`, alt: "" }),
           el("span", {}, name),
+          stage.timings?.[id] && el("small", {}, describe(stage.timings[id])),
         ),
       ),
     ),

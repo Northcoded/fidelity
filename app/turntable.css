@@ -1,0 +1,36 @@
+.turntable { position:absolute; inset:0; background:radial-gradient(ellipse at 38% 20%,#48443a 0%,#292621 47%,#131210 100%); }
+.turntable * { position:absolute; box-sizing:border-box; }
+.turntable .plinth { width:1100px; height:780px; top:145px; left:702px; background:linear-gradient(125deg,#b07241,#734625 45%,#492616); border-radius:27px; box-shadow:inset 0 3px 2px #fff5,inset 0 -4px 3px #0007,0 13px #321c12,0 19px #141311,6px 60px 72px #000b; }
+.turntable[data-plinth=Aluminium] .plinth { background:linear-gradient(135deg,#e2e1d9,#898c8a,#c4c6c0); color:#242524; }
+.turntable[data-plinth=Ebony] .plinth { background:linear-gradient(135deg,#39342d,#151515); }
+.turntable .plinth canvas { inset:0; border-radius:inherit; opacity:.68; }
+.turntable .jacket { width:545px; height:545px; left:95px; top:240px; transform:rotate(-7deg); background:repeating-radial-gradient(circle at 30% 65%,#1b1a19 0 16px,#24211c 17px 18px); box-shadow:0 6px #10100e,0 25px 44px #0009; }
+.turntable .jacket div { top:39px; left:41px; font:104px Shrikhand; color:var(--accent); }
+.turntable .jacket img { width:100%; height:100%; object-fit:cover; }
+.turntable .platter { width:716px; height:716px; left:35px; top:32px; border-radius:50%; background:repeating-conic-gradient(#141516 0 .45deg,#cccbc3 .6deg 1deg); box-shadow:0 0 0 5px #191919,0 8px 9px #0009,0 0 0 10px #32291f88; }
+.turntable .wax { inset:12px; border-radius:50%; background:repeating-radial-gradient(circle,#111 0 2px,#222 2.7px 3.4px,#111 4.2px); border:5px solid #090909; }
+.turntable .wax::before { content:""; position:absolute; inset:0; border-radius:50%; background:repeating-radial-gradient(transparent 0 56px,#0006 57px 61px),var(--tint,transparent); box-shadow:inset 0 0 13px #0009; }
+.turntable[data-pressing=Amber] { --tint:#d3691588; }
+.turntable[data-pressing=Jade] { --tint:#16a98577; }
+.turntable[data-pressing=Ruby] { --tint:#b8163688; }
+.turntable .glint { inset:0; border-radius:50%; background:conic-gradient(from 32deg,transparent,#fff2 18deg,#fffaed35 28deg,transparent 51deg,transparent 147deg,#fff1 166deg,transparent 187deg,#fff3 203deg,transparent 219deg,transparent 285deg,#fff1 304deg,transparent 330deg); }
+.turntable .label { inset:230px; background:var(--accent); border-radius:50%; box-shadow:0 0 0 7px #090909; overflow:hidden; }
+.turntable .label b { top:32px; width:100%; text-align:center; font:40px Shrikhand; color:#191716; }
+.turntable .label img { inset:0; width:100%; height:100%; object-fit:cover; }
+.turntable .label i { inset:102px; border-radius:50%; background:linear-gradient(135deg,#fff,#555); box-shadow:0 0 0 4px #171717; }
+.turntable .pivot,.turntable .dial { width:152px; height:152px; top:80px; left:815px; border-radius:50%; background:radial-gradient(circle,#171717 38%,transparent 39% 61%,#111 62%),conic-gradient(#777,#eee,#54534e,#eee,#777); box-shadow:4px 12px 15px #0007; }
+.turntable .pickup2 { left:891px; top:146px; width:490px; height:20px; transform-origin:0 50%; background:linear-gradient(#444,#ccc 35%,#eee 48%,#676661 65%,#373731); box-shadow:6px -14px 9px #0007; transition:box-shadow .5s; }
+.turntable.playing .pickup2 { box-shadow:3px -6px 5px #0008; transition-delay:1.35s; }
+.turntable .pickup2::before { content:""; position:absolute; left:-130px; top:-25px; width:135px; height:70px; background:linear-gradient(#121212,#555,#101010); border:4px solid #292929; }
+.turntable .pickup2::after { content:""; position:absolute; left:-32px; top:-22px; width:64px; height:64px; border-radius:50%; background:radial-gradient(#151515 18%,#aaa 19%,#222 25%); }
+.turntable .pickup2 span { right:-18px; top:-15px; width:104px; height:50px; transform:rotate(-16deg); border-radius:6px; background:linear-gradient(90deg,#141414,#404040 78%,var(--accent) 79%); }
+.turntable .imprint { right:51px; bottom:42px; font:51px Shrikhand; text-align:right; }
+.turntable small { position:static; display:block; font:600 15px Archivo; letter-spacing:3px; }
+.turntable .dial { left:973px; top:512px; width:78px; height:78px; }
+.turntable .speed { left:822px; top:545px; font:600 20px Archivo; }
+.turntable .speed i { position:static; display:inline-block; width:11px; height:11px; margin:0 10px; border-radius:50%; background:#ffbf64; box-shadow:0 0 10px #ff9100; }
+.turntable .side { right:49px; bottom:320px; font:600 27px monospace; text-transform:uppercase; letter-spacing:3px; }
+.deck #lyrics .shade { display:none; }
+.deck #lyrics .window { top:0; left:100px; text-align:center; transform:scale(.62); transform-origin:50% 0; mask-image:none; height:206px; }
+.deck #lyrics .roll { top:38px; }
+.deck #lyrics .roll > div:not(.now) { opacity:0; }
