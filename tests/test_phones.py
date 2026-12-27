@@ -55,6 +55,18 @@ class Door(unittest.TestCase):
         self.assertEqual(self.ask("/api/do", {"do": "key", "key": "x" * 3000})[0], 401)
         self.assertEqual(len(self.sent), 1)
 
+    def test_power_is_paired_opt_in_confirmed_and_limited(self):
+        request = {"do": "power", "action": "reboot", "confirm": True}
+        with mock.patch("box.phones.subprocess.run") as run:
+            self.assertEqual(self.ask("/api/do", request)[0], 400)
+            with mock.patch.object(self.phones, "power_enabled", return_value=True):
+                self.assertEqual(self.ask("/api/do", request, key="guess")[0], 401)
+                self.assertEqual(self.ask("/api/do", dict(request, action="other"))[0], 400)
+                self.assertEqual(self.ask("/api/do", dict(request, confirm=False))[0], 400)
+                run.assert_not_called()
+                self.assertEqual(self.ask("/api/do", request)[0], 200)
+                run.assert_called_once_with(["systemctl", "--no-ask-password", "reboot"], check=True, timeout=8)
+
     def test_a_phone_hears_at_once(self):
         self.phones.tell({"visual": "acid"})
         seen = json.loads(self.ask("/api/stage?after=-1")[1])

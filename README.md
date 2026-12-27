@@ -35,6 +35,30 @@ Living Cover and a few other visuals need a real graphics card, so a Pi doesn't 
 
 **Your TV's remote** works through the HDMI cable if the TV supports HDMI-CEC, which each maker names differently: Anynet+ (Samsung), SimpLink (LG), Bravia Sync (Sony), and so on. It may need turning on in the TV's settings. USB remotes and keyboards work too.
 
+### Listening on the Pi
+
+**Now playing** defaults to Automatic. The card stays for a minute after a song is identified or changes. When naming is off, a detected gap starts the next minute. Periodic shows 15 seconds every two minutes, Always keeps it visible and Minimal waits for you. Press OK to bring a hidden card back for 15 seconds. Up or Down always opens the menu during playback.
+
+**Record** keeps its original reveal. As the card fades, a spinning centre label uses the cover and a pickup sweeps over the grooves. The arm approximates a twenty-minute side. Choose Original, Amber or Smoke under Vinyl. Reel to reel and Cassette follow the music with moving spools. VU meters respond to low and high sounds from the same microphone.
+
+**Idle** switches to a dim clock and the last available cover after 90 seconds of silence. Choose Black to blank the picture or Visual to keep rendering. Listening continues. Music or remote input wakes the screen.
+
+The Pi kiosk targets 30 fps. It samples playback after warm-up, remembers reduced resolution per effect for the current release, and keeps menu text sharp. If an automatic effect remains below 19 fps at the minimum resolution, VU meters take over. You can still choose effects manually. The phone's Visuals tab shows frame rate and rendering height. Use Details on the TV for a closer look.
+
+### Recovery and optional Pi settings
+
+Run `~/.local/bin/fidelity status` to check HDMI detection and recent page activity. Reconnect the TV and select its input. The minute timer checks for a display returning after a disconnect and retries a stalled, previously working kiosk twice. It cannot repair a cable or force an undetected TV online. A lost microphone retries automatically. For empty installed files, repeat the installer above. It checks the release and rebuilds the launcher and service files.
+
+**Boot logo** is optional. On a desktop Pi using Plymouth with the script plugin and splash enabled, run the following after the update. The theme changes the system splash and rebuilds the initramfs. The desktop may still appear briefly before Chromium opens. Keep power connected until the command finishes.
+
+```bash
+sudo bash ~/.local/share/fidelity/current/pi/splash.sh install
+```
+
+To restore the previous theme, run `sudo bash ~/.local/share/fidelity/current/pi/splash.sh restore` before uninstalling.
+
+**Power controls** are disabled by default. On a trusted home network, run `touch ~/.local/share/fidelity/state/allow-phone-power` to let all paired phones restart or shut down the entire Pi. The TV remote tab asks for confirmation. This uses the system's existing permissions. If the OS declines, use SSH. To turn it off, remove the marker with `rm -f ~/.local/share/fidelity/state/allow-phone-power`.
+
 ## Run it in a container
 
 For any computer with a browser and a microphone. [`compose.yaml`](compose.yaml) has everything:

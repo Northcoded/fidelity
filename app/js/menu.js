@@ -17,6 +17,9 @@ export function menu(root, rows) {
         return row;
       }),
     );
+    const active = root.children[at];
+    if (active.offsetTop < root.scrollTop || active.offsetTop + active.offsetHeight > root.scrollTop + root.clientHeight)
+      root.scrollTop = active.offsetTop - root.clientHeight / 2;
   }
   const m = {
     rows,

@@ -11,6 +11,8 @@ import { loadRecords, prepare } from "./records.js";
 import { invite } from "./invite.js";
 import { fontsFor, themeFor, THEMES, treat, wear } from "./themes.js";
 
+import { cardTimer, pacer, tune } from "./listening.js";
+
 const $ = (id) => document.getElementById(id);
 const version = document.querySelector("meta[name=version]").content;
 const params = new URLSearchParams(location.search);
@@ -30,7 +32,7 @@ const saved = {
 };
 
 // Is this a Pi, or a computer without a graphics card? Then it gets the lighter version of everything.
-const modest = !params.has("strong") && /V3D|VideoCore|llvmpipe|SwiftShader|Mali/i.test(graphics());
+const modest = !params.has("strong") && (params.has("pi") || /V3D|VideoCore|llvmpipe|SwiftShader|Mali/i.test(graphics()));
 function graphics() {
   const gl = document.createElement("canvas").getContext("webgl"),
     more = gl?.getExtension("WEBGL_debug_renderer_info"),
@@ -45,6 +47,31 @@ const depth =
     .then((d) => d.ready)
     .catch(() => false));
 const scenes = await load(!modest, depth);
+
+const card = cardTimer(), due = pacer(), skipped = new Set();
+const options = { "Now playing": ["Automatic", "Periodic", "Always", "Minimal"], "Idle": ["Clock", "Black", "Visual"] };
+const settings = Object.fromEntries(Object.entries(options).map(([key, values]) => {
+  const old = saved.get(key);
+  return [key, values.includes(old) ? old : values[0]];
+}));
+let awakeUntil = 0, idle = false, lastCover = "", minute = -1;
+function rest(now, music) {
+  const mode = settings.Idle;
+  idle = !music && mode !== "Visual" && now > Math.max(quietSince + 90000, awakeUntil) && !menu.open && !invitation.open;
+  const panel = $("idle");
+  panel.classList.toggle("on", idle);
+  if (!idle) return;
+  panel.classList.toggle("black", mode === "Black");
+  const stamp = Math.floor(Date.now() / 60000);
+  if (minute !== stamp) {
+    minute = stamp;
+    const date = new Date();
+    panel.querySelector("time").textContent = date.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+  }
+  const image = panel.querySelector("img");
+  image.hidden = !lastCover;
+  if (lastCover && image.getAttribute("src") !== lastCover) image.src = lastCover;
+}
 
 let input = null; // microphone or pretend record: { listener, name, id, list, close }
 let records = [];
@@ -79,7 +106,7 @@ fit();
 // How many lines to draw: as many as the screen has, up to 4K. A Pi gets what each scene was made for.
 function tallest(scene) {
   if (params.has("height")) return +params.get("height");
-  if (modest) return scene.height;
+  if (modest) return Math.min(scene.height, scene.fixed ? 1080 : scene.id === "acid" ? 540 : 720);
   const lines = Math.min(innerWidth / 16, innerHeight / 9) * 9 * devicePixelRatio;
   return Math.max(720, Math.min(2160, Math.round(lines / 9) * 9));
 }
@@ -91,6 +118,7 @@ addEventListener("resize", () => {
 
 function screen(title, text, actions = []) {
   const root = $("screen");
+  root.classList.toggle("starting", title === "Waiting for the microphone" || title === "Starting");
   root.hidden = false;
   root.innerHTML = "<h1></h1><p></p>";
   root.firstChild.textContent = title;
@@ -167,6 +195,7 @@ function dress() {
 
 // A different record: let the scene reveal it, or start the scene again in its colours.
 function present() {
+  card.song(performance.now());
   dress();
   if (!live) return;
   if (live.scene !== wanted()) goTo(scenes[wantScene].id, 0.5, true);
@@ -200,6 +229,7 @@ function startNaming() {
     onsoon: (song) => source.lyrics(follower.album, song).catch(() => {}),
     ontrack(song) {
       if (!named) return;
+      card.song(performance.now());
       named.track = song.title;
       dress();
       live?.run.track?.(song.title);
@@ -267,6 +297,8 @@ const words = lyricsView($("lyrics"));
 // ---------- scenes
 
 function stopScene() {
+  $("idle").classList.remove("on");
+  idle = false;
   live?.run?.dispose?.();
   live = null;
   $("scene").replaceChildren();
@@ -370,7 +402,10 @@ function direct() {
     busy: live.scene !== scenes[wantScene] || live.run.busy?.(),
     moment: live.run.moment?.(),
   });
-  if (to) goTo(to, 0.9);
+  if (to) {
+    const next = skipped.has(to) ? (live.scene.id === "vu" ? "record" : "vu") : to;
+    if (next !== live.scene.id) goTo(next, 0.9);
+  }
 }
 
 function changeScene(by) {
@@ -396,13 +431,18 @@ function choose(id) {
 
 // Draw fewer pixels when the hardware can't keep up. The page around the visual stays sharp.
 function keepSmooth() {
-  if (live.scene.fixed || document.hidden) return;
+  if (live.scene.fixed || document.hidden || changing || idle || live.run.busy?.()) return;
   if (live.warm-- > 0) return;
-  live.slow = fps < 42 ? live.slow + 1 : 0;
-  if (live.slow < 6 || live.height <= 540) return;
-  // Pixels are what cost, so the frame rate says about how many there can be.
-  const most = live.height * Math.sqrt(fps / 50),
-    height = [1800, 1440, 1080, 900, 720].find((h) => h < live.height && h <= most) || 540;
+  live.slow = fps < (modest ? 25 : 42) ? live.slow + 1 : 0;
+  if (live.slow < (modest ? 3 : 6)) return;
+  const height = tune(live.height, fps, modest);
+  if (height === live.height) {
+    if (modest && fps < 19 && live.slow >= 5 && live.scene.id !== "vu" && !crew().held && directing) {
+      skipped.add(live.scene.id);
+      goTo("vu", 0.4);
+    }
+    return;
+  }
   saved.set("height." + (live.scene.engine || live.scene.id), { version, height });
   if (live.scene.resizes)
     (Object.assign(live, { height, slow: 0, warm: 3 }),
@@ -420,12 +460,16 @@ let wasMusic = false,
 function frame(now) {
   requestAnimationFrame(frame);
   if (!live) return void (last = 0);
-  const dt = last ? (now - last) / 1000 : 0,
+  if (!due(now, modest ? 30 : 0)) return;
+  if (!last) { since = now; frames = 0; }
+  if (idle && !input.listener.music && now > awakeUntil && !menu.open && !invitation.open && now - last < 250) return;
+  const dt = last ? Math.min(.1, (now - last) / 1000) : 0,
     { listener } = input;
   last = now;
   if (listener.music !== wasMusic) {
     wasMusic = listener.music;
     if (wasMusic) {
+      card.song(now);
       $("tip").classList.remove("on");
       named = null;
       dress();
@@ -444,18 +488,28 @@ function frame(now) {
   // Without names, the pause between songs is the clue.
   if (listener.gaps !== gaps) {
     gaps = listener.gaps;
+    if (!follower) card.song(now);
     songBegan();
   }
+  if (listener.music && current()?.image) lastCover = current().cover;
+  const asleep = idle;
+  rest(now, listener.music);
+  if (idle) {
+    if (updateWaiting) location.reload();
+    return;
+  }
+  if (asleep) { since = now; frames = 0; live.warm = 2; }
   direct();
   // A scene may show the line itself, and one that only sometimes does says when.
   const itself = live.run.lyric && (live.run.sings?.() ?? true),
     line = words.show(follower?.position() ?? null, wantLyrics && !itself && !live.run.busy?.());
   live.run.lyric?.(wantLyrics ? line : "");
+  const visible = card.visible(now, settings["Now playing"]);
   $("card").classList.toggle(
     "on",
-    Boolean(current() && listener.music && (live.scene.card || (live.run.drop && !pictured()))),
+    Boolean(visible && current() && listener.music && (live.scene.card || (live.run.drop && !pictured()))),
   );
-  live.run.frame(now / 1000, dt);
+  live.run.frame(now / 1000, dt, visible);
   if (!window.booted) ((window.booted = true), beat());
 
   frames++;
@@ -533,7 +587,7 @@ async function listen({ demo = false, learn = false, mic = saved.get("mic") } = 
     if (mine !== attempt) return;
     if (e.name === "NeedsKey")
       return screen("Ready to listen", "Press OK to start.", [["Start listening", () => listen({ learn, mic })]]);
-    reportFailure(e.name === "Error" ? e : ""); // a missing microphone is not a broken version
+    if (e.name === "Error") reportFailure(e); // a missing microphone is not a broken version
     return trouble(e);
   }
   if (mine !== attempt) return opened.close();
@@ -577,6 +631,7 @@ async function listen({ demo = false, learn = false, mic = saved.get("mic") } = 
 }
 
 function begin() {
+  quietSince = performance.now();
   $("screen").hidden = true;
   wasMusic = false;
   gaps = input.listener.gaps;
@@ -585,12 +640,21 @@ function begin() {
   if (!input.listener.music) tip(input.demo ? "Pretend record. It starts in a moment." : "Drop the needle.", 6000);
 }
 
+let reconnect;
+function retryMic(delay) {
+  clearTimeout(reconnect);
+  const generation = attempt;
+  reconnect = setTimeout(() => {
+    if (generation === attempt && !input && !$("screen").hidden) listen();
+  }, delay);
+}
 function trouble(e) {
   stopScene();
   menu.hide();
   follower = null;
   input?.close();
   input = null;
+  if (/^(Lost|NotFoundError|NotReadableError)$/.test(e.name)) retryMic(12000);
   window.booted = true; // the app itself is fine
   beat();
   screen("Can’t hear the room", PROBLEMS[e.name] || `The microphone didn’t start: ${e.message || e.name}`, [
@@ -600,7 +664,7 @@ function trouble(e) {
 }
 // Plugging a microphone back in is enough; nobody should need a keyboard for that.
 navigator.mediaDevices?.addEventListener("devicechange", () => {
-  if (!input && !$("screen").hidden && $("screen").textContent.startsWith("Can’t hear")) setTimeout(listen, 1500);
+  if (!input && !$("screen").hidden && $("screen").textContent.startsWith("Can’t hear")) retryMic(1500);
 });
 
 // ---------- the remote: a TV's own, a USB one, or a keyboard
@@ -613,6 +677,13 @@ const menu = makeMenu($("menu"), () => [
   ...(sets.living.length ? [{ name: "Set", value: SETS[here()], change: changeSet }] : []),
   { name: "Visual", value: scenes[wantScene].name, change: changeScene },
   ...(live?.run.options?.() || []),
+  ...Object.entries(options).map(([name, values]) => ({
+    name, value: settings[name], change(by) {
+      settings[name] = values[(values.indexOf(settings[name]) + by + values.length) % values.length];
+      saved.set(name, settings[name]);
+      if (name === "Now playing") card.song(performance.now());
+    },
+  })),
   { name: "Lyrics", value: onOff(wantLyrics), on: wantLyrics, change: toggleLyrics },
   {
     name: "Change by itself",
@@ -647,6 +718,7 @@ const menu = makeMenu($("menu"), () => [
 ]);
 
 function press(key) {
+  awakeUntil = performance.now() + 15000;
   if (!$("screen").hidden) {
     const buttons = [...$("screen").querySelectorAll("button")],
       by = { left: -1, up: -1, right: 1, down: 1 }[key];
@@ -659,6 +731,10 @@ function press(key) {
   if (invitation.open) return invitation.hide();
   if (menu.open) return menu.key(key);
   if (asking() && (key === "ok" || key === "back")) return askNaming(key === "ok");
+  if (key === "ok" && current() && input?.listener.music && !card.visible(performance.now(), settings["Now playing"])) {
+    card.recall(performance.now());
+    return;
+  }
   if (key === "left" || key === "right") changeScene(key === "right" ? 1 : -1);
   else if (key === "lyrics") (toggleLyrics(), tip(`Lyrics ${onOff(wantLyrics).toLowerCase()}`, 1500));
   else if (key === "info") ((details = !details), saved.set("details", details), drawDetails());
@@ -695,7 +771,8 @@ function beat() {
   const body = {
     version,
     ok: true,
-    fps: Math.round(fps),
+    idle,
+    fps: idle ? 0 : Math.round(fps),
     scene: live?.scene.id,
     height: live?.height,
     mic: input?.name,
@@ -761,6 +838,7 @@ function whatIsOn() {
     asking: Boolean(live) && asking(),
     music: Boolean(input?.listener.music),
     record: r && { title: r.track || r.album, artist: r.artist, album: r.album, year: r.year, cover: r.cover },
+    diagnostics: live && (idle ? "Idle" : Math.round(fps) + " fps · " + live.height + "p"),
     visual: scenes[wantScene].id,
     visuals: sets[here()].map(({ id, name }) => ({ id, name })),
     rows: live
@@ -791,9 +869,11 @@ const BUTTONS = {
   key: ({ key }) => Object.values(KEYS).includes(key) && press(key),
   scene({ id }) {
     if (!live || !scenes.some((s) => s.id === id)) return;
+    awakeUntil = performance.now() + 15000;
     choose(id);
   },
   row({ name, by }) {
+    awakeUntil = performance.now() + 15000;
     if (!live || NOT_ON_PHONES.includes(name)) return;
     menu
       .rows()

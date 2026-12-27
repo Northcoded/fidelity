@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,6 +40,10 @@ class Phones:
             self.key = json.loads((self.state / "phones.json").read_text())["key"]
         except (OSError, ValueError, KeyError):
             self.key = ""
+
+    def power_enabled(self):
+        # Opt in on the Pi itself. Do not grant the server additional privileges.
+        return (self.state / "allow-phone-power").is_file() and Path("/proc/device-tree/model").is_file()
 
     def new_key(self):
         """A new code. Phones that knew the old one have to scan again."""
@@ -129,7 +134,7 @@ def make_handler(phones):
                 return self.reply({"error": "Scan the code on the TV"}, status=401)
             if path == "/api/stage":
                 after = re.fullmatch(r"after=(-?\d{1,12})", url.query)
-                return self.reply(phones.look(int(after[1]) if after else -1))
+                return self.reply({**phones.look(int(after[1]) if after else -1), "power": phones.power_enabled()})
             if path.startswith(("/covers/", "/art/")):
                 file = phones.picture(path)
                 if file:
@@ -143,6 +148,15 @@ def make_handler(phones):
                 return self.reply({"error": "Scan the code on the TV"}, status=401)
             try:
                 sent = json.loads(self.rfile.read(int(size)))
+                if sent["do"] == "power" and phones.power_enabled():
+                    action = sent.get("action")
+                    if action not in ("poweroff", "reboot") or sent.get("confirm") is not True:
+                        raise ValueError
+                    try:
+                        subprocess.run(["systemctl", "--no-ask-password", action], check=True, timeout=8)
+                    except (OSError, subprocess.SubprocessError):
+                        return self.reply({"error": "Power command unavailable"}, status=503)
+                    return self.reply({"ok": True})
                 if sent["do"] not in BUTTONS:
                     raise ValueError
             except (ValueError, KeyError, TypeError):

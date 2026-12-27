@@ -9,7 +9,7 @@ import { HOUSE, readable, stops } from "../palette.js";
 // H sound history, P/BA new palette, Q/BB old palette, V radius the new colours have reached
 // I cover, Z half its size, D radius it has risen to, E 0 etched .. 1 solid, NA how far its edges run on, N needle
 const SHADER = `
-precision highp float;uniform vec2 R,C;uniform float T,G,X,W,Z,D,E,V,N,NA,O;uniform vec3 P[5],Q[5],BA,BB;uniform sampler2D H,I;
+precision highp float;uniform vec2 R,C;uniform float Spin,Label,T,G,X,W,Z,D,E,V,N,NA,O;uniform vec3 P[5],Q[5],BA,BB;uniform sampler2D H,I;
 float h1(float n){return fract(sin(n*127.1)*43758.5453);}
 float n1(float x){float i=floor(x),f=fract(x);f=f*f*(3.-2.*f);return mix(h1(i),h1(i+1.),f);}
 vec3 five(vec3 a,vec3 b,vec3 c,vec3 d,vec3 e,float x){x=clamp(x,0.,.999)*4.;vec3 m=mix(a,b,smoothstep(.25,.75,x));m=mix(m,c,smoothstep(1.25,1.75,x));m=mix(m,d,smoothstep(2.25,2.75,x));return mix(m,e,smoothstep(3.25,3.75,x));}
@@ -19,7 +19,7 @@ float age=clamp((r-W)/1500.,0.,1.);float e=texture2D(H,vec2(age,.25)).r,hi=textu
 float wob=e*5.5*(sin(a*9.+r*.021-T*.6)*.6+sin(a*23.-r*.047+T*.9)*.4)+hi*2.2*sin(a*71.+r*.11);
 float rr=r+wob,k=floor(rr/7.5),f=fract(rr/7.5);
 float line=smoothstep(0.,.42,f)*smoothstep(1.,.58,f),slope=(f-.5)*2.,j=h1(k),j2=n1(k*.23);
-float sway=.16*sin(T*.17)+(j-.5)*.10+(j2-.5)*.22;
+float sway=.032*sin(Spin)+.16*sin(T*.17)+(j-.5)*.10+(j2-.5)*.22;
 float key=wedge(a,-.52+sway,26.)+.55*wedge(a,2.62+sway,34.),fill=wedge(a,.86-sway,12.)+.7*wedge(a,-2.25-sway,14.);
 float gap=1.-.8*step(.93,h1(floor(k/9.)+3.)),body=line*(.35+.65*j)*gap;
 // colour front: new palette inside, old outside
@@ -46,6 +46,12 @@ float tr=step(s,hd)*exp(-(hd-s)*3.2)*(1.-smoothstep(1.,1.6,N));float bead=exp(-p
 c+=vec3(1.,.86,.62)*(gr*tr*1.5+hz*tr*.16+(gr*2.+hz*.9)*bead);}
 c*=mix(1.,X,smoothstep(975.,1090.,px.x));
 vec3 g=c*G;g=mix(g/(1.+g*.55)*1.35,g,in1*rise*E);g+=vec3(.022,.022,.019);
+if(Label>0. && r<126.){
+  vec2 u=mat2(cos(Spin),-sin(Spin),sin(Spin),cos(Spin))*q/250.+.5;
+  vec3 label=texture2D(I,u).rgb*(.9+.15*key);
+  label=mix(vec3(.07),label,smoothstep(6.,9.,r));
+  g=mix(g,label,Label*(1.-smoothstep(123.,126.,r)));
+}
 g+=(h1(dot(gl_FragCoord.xy,vec2(.129,.782))+fract(T))-.5)*.014;gl_FragColor=vec4(g,1.);}`;
 
 const BEATS = { needle: 9.6, title: 17, leave: 28, settled: 34 };
@@ -199,7 +205,7 @@ function sleeve(stage) {
       node.classList.add("turning");
       setTimeout(() => ((node.textContent = title), node.classList.remove("turning")), 350);
     },
-    show(b, arriving) {
+    show(b, arriving, visible) {
       const intro_ = arriving && b < BEATS.leave;
       on(el(intro, "artist"), intro_ && b >= 16);
       words.forEach((w, i) => {
@@ -208,10 +214,10 @@ function sleeve(stage) {
         on(w, b >= at + 0.9, "settled");
       });
       on(el(intro, "year"), intro_ && b >= BEATS.title + words.length * step + 1);
-      on(card, arriving ? b >= 31 : b < 6);
+      on(card, visible >= 0.99 && (arriving ? b >= 31 : b < 6));
       const p = arriving ? pose(b) : { x: 184, y: 896, half: 104, picture: Math.max(0, Math.min(1, 7 - b)) };
       cover.style.transform = `translate(${p.x - p.half}px, ${p.y - p.half}px) scale(${p.half / 420})`;
-      cover.style.opacity = p.picture;
+      cover.style.opacity = p.picture * visible;
     },
     hide() {
       on(card, false);
@@ -227,8 +233,8 @@ export default {
   resizes: true, // the host may change the canvas size while it runs
   energy: 0.45, // how lively it is, 0 to 1, for the director
 
-  create({ stage, canvas, signal, palette }) {
-    const view = fullscreenShader(canvas, SHADER, "R C T G X W Z D E V N NA O P Q BA BB H I");
+  create({ stage, canvas, signal, palette, saved }) {
+    const view = fullscreenShader(canvas, SHADER, "R C Spin Label T G X W Z D E V N NA O P Q BA BB H I");
     const { gl, u } = view;
     const history = view.texture(0),
       picture = view.texture(1);
@@ -240,6 +246,16 @@ export default {
 
     const time = clock(),
       sleeves = [sleeve(stage), sleeve(stage)];
+    const arm = document.createElement("div");
+    arm.className = "pickup";
+    stage.append(arm);
+    const finishes = ["Original", "Amber", "Smoke"];
+    let finish = Math.max(0, finishes.indexOf(saved.get("vinyl")));
+    let spin = 0, rpm = 0, opacity = 1, elapsed = 0;
+    function paint() {
+      canvas.style.filter = ["", "sepia(.65)", "grayscale(.85)"][finish];
+    }
+    paint();
     let from = null, // where the grooves were, when a record is named while the music is already playing
       shown = null,
       arriving = null,
@@ -249,7 +265,16 @@ export default {
       before = palette;
 
     return {
+      options: () => [{
+        name: "Vinyl", value: finishes[finish],
+        change(by) {
+          finish = (finish + by + finishes.length) % finishes.length;
+          saved.set("vinyl", finishes[finish]);
+          paint();
+        },
+      }],
       drop(r) {
+        elapsed = 0;
         from = !record && shown && shown.dim > 0.5 ? { ...shown, left: 1 } : null;
         before = now;
         leaving?.hide();
@@ -278,7 +303,7 @@ export default {
       track: (title) => arriving?.track(title),
       busy: () => !!record && time.beat < 31, // the reveal has the screen
 
-      frame(t, dt) {
+      frame(t, dt, visible = true) {
         const b = time.tick(dt, signal, !!record);
         if (time.left) {
           time.left = false;
@@ -292,9 +317,24 @@ export default {
           if (from.left <= 0) from = null;
           else for (const k of ["x", "y", "inner", "dim", "quiet"]) p[k] += (from[k] - p[k]) * ease(from.left);
         }
+        // Let the record coast to rest. When the sleeve recedes, glide to the centre.
+        rpm += ((signal.music ? 33 + 1/3 : 0) - rpm) * (1 - Math.exp(-dt * 2));
+        spin = (spin + rpm * dt / 60) % 1;
+        if (signal.music) elapsed += dt;
+        // A stylised twenty-minute side. The mic cannot measure stylus position.
+        const travel = Math.min(1, elapsed / 1200);
+        arm.style.transform = `rotate(${-38 + Math.min(1,rpm/32)*(85-travel*29)}deg)`;
+        arm.classList.toggle("down", Boolean(signal.music && arriving && b >= 31 && !visible));
+        const openCard = visible || (arriving && b < 31);
+        opacity = Math.max(0, Math.min(1, opacity + dt * (openCard ? 2 : -1.4)));
+        if (arriving && b >= 31) {
+          p.x += (960 - p.x) * ease(1 - opacity);
+          p.y += (540 - p.y) * ease(1 - opacity);
+          p.rise *= opacity;
+        }
         shown = p;
-        arriving?.show(b, true);
-        leaving?.show(b, false);
+        arriving?.show(b, true, b < 31 ? 1 : opacity);
+        leaving?.show(b, false, opacity);
 
         for (let i = 0; i < N; i++) {
           const e = signal.env((i / N) * 4.6);
@@ -308,6 +348,8 @@ export default {
         gl.uniform2f(u.C, p.x, p.y);
         const values = {
           T: t,
+          Spin: spin * Math.PI * 2,
+          Label: arriving && b >= 31 ? 1 - opacity : 0,
           G: 1.9,
           X: p.quiet,
           W: p.inner,
