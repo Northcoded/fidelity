@@ -21,7 +21,7 @@ vec2 h2(vec2 p) { return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(
 // Folding the plane over itself a few times is what makes it look poured.
 vec2 pour(vec2 q, float t) {
   float a = .55;
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < FOLDS; i++) {
     float n = float(i) + 1.;
     q += a * sin(q.yx * (1.05 + .42 * n) + vec2(t * (.31 + .05 * n), t * (.23 + .07 * n)) + n * vec2(1.7, 4.1));
     a *= .78;
@@ -76,8 +76,8 @@ export default {
   card: true,
   energy: 0.25,
 
-  create({ canvas, signal, palette, pace }) {
-    const view = fullscreenShader(canvas, SHADER, "R T F K M L P");
+  create({ canvas, signal, palette, rich, pace }) {
+    const view = fullscreenShader(canvas, SHADER.replace("FOLDS", rich ? "5" : "3"), "R T F K M L P");
     const { gl, u } = view;
     gl.uniform3fv(u.P, stops(palette.list.length > 1 ? palette : { list: [palette.accent, palette.second] }));
     let flow = Math.random() * 200,

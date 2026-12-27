@@ -7,6 +7,7 @@ try {
   else key = localStorage.fidelity || "";
 } catch {}
 
+let power = false;
 let stage = null, // what's on the TV; null when it isn't showing Fidelity
   tab = "visuals",
   choosing = false, // the list of other albums is open
@@ -17,6 +18,7 @@ async function send(what) {
   navigator.vibrate?.(8);
   try {
     const reply = await fetch("/api/do", { method: "POST", headers, body: JSON.stringify(what) });
+    if (what.do === "power" && !reply.ok) alert("The Pi declined the power request.");
     if (reply.status === 401) ((problem = "scan"), (stage = null), draw());
   } catch {
     // the next look will say the TV can't be reached
@@ -119,6 +121,7 @@ function visuals() {
     // And lyrics are what gets switched most, so they're up here too.
     lyrics = stage.rows.find((r) => r.name === "Lyrics");
   return [
+    stage.diagnostics && el("p", {}, stage.diagnostics),
     lyrics && row(lyrics),
     set && row(set),
     el(
@@ -235,6 +238,14 @@ function page() {
       ),
     tabs,
     ...(tab === "visuals" ? visuals() : pad()),
+    power && tab === "pad" && el("div", { class: "pair" },
+      ...["reboot", "poweroff"].map(action => {
+        const label = action === "reboot" ? "Restart Pi" : "Shut down Pi";
+        return button(label, () => {
+          if (confirm(label + "? This stops the entire Pi.")) send({ do: "power", action, confirm: true });
+        });
+      })),
+
   ];
 }
 
@@ -255,8 +266,8 @@ async function watch() {
       if (reply.status === 401) problem = "scan";
       else {
         const seen = await reply.json(),
-          same = seen.count === count && Boolean(seen.stage) === Boolean(stage);
-        ({ count, stage } = seen);
+          same = seen.power === power && seen.count === count && Boolean(seen.stage) === Boolean(stage);
+        ({ count, stage, power } = seen);
         problem = "";
         if (same) continue;
       }

@@ -86,7 +86,7 @@ export default {
   id: "dust",
   name: "Dust",
   height: 1080,
-  resizes: true,
+  resizes: false,
   card: true,
   energy: 0.6,
 
@@ -107,7 +107,7 @@ export default {
     gl.linkProgram(program);
     gl.useProgram(program);
 
-    const SIDE = rich ? CARD : PI,
+    const SIDE = rich ? CARD : Math.round(PI * Math.min(1, canvas.height / 900)),
       N = SIDE * SIDE,
       uv = new Float32Array(N * 2);
     for (let i = 0; i < N; i++) uv.set([((i % SIDE) + 0.5) / SIDE, (Math.floor(i / SIDE) + 0.5) / SIDE], i * 2);

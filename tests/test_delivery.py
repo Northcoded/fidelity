@@ -128,6 +128,21 @@ class PretendPi(unittest.TestCase):
         self.assertIn("doesn't start", self.fidelity("update"))
         self.assertEqual(self.running(), self.first)
 
+    def test_empty_scene_cannot_replace_a_working_release(self):
+        self.release(app__js__main_dot_js="")
+        self.assertIn("is empty", self.fidelity("update"))
+        self.assertEqual(self.running(), self.first)
+
+    def test_reinstall_repairs_empty_files_at_same_commit(self):
+        base = self.home / ".local/share/fidelity/current"
+        unit = self.home / ".config/systemd/user/fidelity-tv.service"
+        for path in (unit, base / "pi/fidelity.py", base / "server.py", self.home / ".local/bin/fidelity"):
+            path.write_bytes(b"")
+        self.fidelity("install", script=self.github / "pi/fidelity.py")
+        self.assertTrue(unit.stat().st_size)
+        self.assertTrue((base / "server.py").stat().st_size)
+        self.assertIn(self.first[:8], self.fidelity("status"))
+
     def test_an_incomplete_release_is_never_used(self):
         (self.github / "app/index.html").unlink()
         self.release()
