@@ -9,10 +9,10 @@
 //   ontrack(song)                  the next song on the same record
 //   onsoon(song)                   the song after this one, early enough to fetch its lyrics
 //   position()                     seconds into the song, or null when unsure
-const FIRST = 4,
+const FIRST = 3,
   AGAIN = 4,
   CLOSE = 15, // a pause this near the end of a song is the end of it
-  UNDERWAY = 8, // into the next song, so a long clip hasn't much of the last one in it
+  UNDERWAY = 6, // into the next song, so a long clip hasn't much of the last one in it
   RESYNC = 120,
   PATIENCE = [3, 4, 8, 12, 20, 40, 60]; // seconds
 
@@ -48,6 +48,7 @@ export function follow({
     guessed = false, // the album was picked from one song, and never played before
     candidate = null,
     asked = 0, // when the candidate was heard: the next clip starts there, so it is a second opinion
+    lastRequest = -Infinity,
     took = 0,
     started = 0,
     next = Infinity,
@@ -63,7 +64,10 @@ export function follow({
     album?.tracks.find((t) => plain(t.title) === plain(s.title) && alike(t.artist || album.artist, s.artist || ""));
   const later = (seconds) => (next = now() + seconds);
 
-  const nextTrack = () => album?.tracks[album.tracks.indexOf(trackOf(song || {})) + 1];
+  const nextTrack = () => {
+    const here = song && trackOf(song);
+    return here ? album.tracks[album.tracks.indexOf(here) + 1] : null;
+  };
   const ends = () => (song?.seconds && song.began != null ? song.began + song.seconds : Infinity);
 
   // The next song on the record, without waiting to be told. A clip checks it soon after.
@@ -104,6 +108,7 @@ export function follow({
     const mine = visit,
       asking = now(),
       about = song;
+    lastRequest = asking;
     let answer;
     try {
       answer = await identify(Math.min(10, now() - Math.max(started, candidate ? asked : 0)));
@@ -135,7 +140,7 @@ export function follow({
     try {
       const before = album?.id,
         result = await albumFor(found, heard, guessed ? before : null);
-      if (mine !== visit) return;
+      if (mine !== visit || song !== about) return;
       ({ album, others } = result);
       guessed = !result.known;
       if (!result.together) heard = [];
@@ -148,6 +153,7 @@ export function follow({
       onalbum(album, song, others);
       soon();
     } catch (e) {
+      if (mine !== visit || song !== about) return;
       problem = e.message || String(e);
       later(30);
     } finally {
@@ -171,12 +177,20 @@ export function follow({
       // A short silence usually means the next song. Listen to a fresh clip, not one with both songs in it.
       if (listener.gaps !== gaps) {
         gaps = listener.gaps;
+        if (wasMusic) {
+          // Discard a reply or unconfirmed match from before the gap.
+          visit++;
+          busy = false;
+          candidate = null;
+          started = now();
+          next = Math.max(started + FIRST, lastRequest + AGAIN);
+          if (problem || misses > 2) next = Math.max(next, lastRequest + 12);
+        }
         if (wasMusic && album) {
           const track = nextTrack(),
             early = now() - song.began;
           if (track && Math.abs(ends() - now()) < CLOSE) turnTo(track, now());
           else if (song.began != null && early < CLOSE && song.guess) song.began = started = now();
-          else ((started = now()), (next = Math.min(next, now() + FIRST)));
         }
       }
       // Songs that run together have no pause. In a silence, wait: it could be the end of the side.
@@ -185,7 +199,7 @@ export function follow({
         turnTo(nextTrack(), ends());
         song.guess = true; // a pause in the next few seconds is where it really began
       }
-      if (wasMusic && !busy && now() >= next) ask();
+      if (wasMusic && !silent && !busy && now() >= next) ask();
     },
     // You picked a different album in the menu.
     correct(right, rest) {
@@ -198,6 +212,9 @@ export function follow({
     position: () => (song?.began == null ? null : now() - song.began),
     get album() {
       return album;
+    },
+    get index() {
+      return album && song ? album.tracks.indexOf(trackOf(song)) : -1;
     },
     get song() {
       return song;

@@ -170,9 +170,9 @@ function sleeve(stage) {
       cover.alt = `${r.album} by ${r.artist}, album cover`;
       el(card, "title").textContent = r.track || r.album;
       el(card, "artist").textContent = r.artist;
-      el(card, "year").textContent = r.track ? [r.album, r.year].filter(Boolean).join(", ") : r.year || "";
+      el(card, "year").textContent = [r.track && r.album, r.year, r.side].filter(Boolean).join(", ");
       el(intro, "artist").textContent = r.artist;
-      el(intro, "year").textContent = [r.track, r.year].filter(Boolean).join(", ");
+      el(intro, "year").textContent = [r.track, r.year, r.side].filter(Boolean).join(", ");
       // The biggest size that fits three lines, then fix the line breaks so growing words can't move them.
       const title = el(intro, "title");
       const spans = r.album
@@ -199,6 +199,9 @@ function sleeve(stage) {
       step = Math.min(1, 7 / spans.length);
     },
     // The next song on the same record: only the title turns over.
+    side(r) {
+      el(card, "year").textContent = [r.track && r.album, r.year, r.side].filter(Boolean).join(", ");
+    },
     track(title) {
       const node = el(card, "title");
       if (node.textContent === title) return;
@@ -300,6 +303,7 @@ export default {
         time.beat = BEATS.settled;
       },
       end: () => time.end(),
+      side: r => arriving?.side(r),
       track: (title) => arriving?.track(title),
       busy: () => !!record && time.beat < 31, // the reveal has the screen
 

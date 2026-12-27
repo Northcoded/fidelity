@@ -1,3 +1,4 @@
+import turntable from "./turntable.js";
 import decks from "./decks.js";
 // Left and right on the remote go through these in order, staying inside one set. To add one, see docs/DEVELOPMENT.md.
 import record from "./record.js";
@@ -10,7 +11,7 @@ import acid from "./acid.js";
 import heritage from "./heritage.js";
 
 // These run on everything, the Pi included. With a graphics card they may show more detail.
-const everywhere = [record, liquid, ink, dust, prism, ferro, acid, heritage, ...decks];
+const everywhere = [record, turntable, liquid, ink, dust, prism, ferro, acid, heritage, ...decks];
 
 // These need a graphics card. A Pi never downloads them.
 const heavy = () =>

@@ -385,6 +385,8 @@ def status():
         say(f"Playing   {page.get('song') or page.get('names')}")
     used = page.get("remote_used")
     say(f"Remote    {page.get('remote')}{f', last used {int((time.time() - used) / 60)} min ago' if used else ', no buttons heard yet' if page.get('remote') == 'connected' else ''}")
+    for name, row in (page.get("timings") or {}).items():
+        say(f"  {name:12} {row['fps']:2} fps at {row['height']}p" + (" (slow)" if row["fps"] < 25 else "") + ("" if row["playing"] else " (quiet)"))
     if page.get("waiting"):
         say(f"Next      {page['waiting'][:8]}, when the music stops")
 
