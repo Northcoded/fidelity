@@ -16,6 +16,8 @@ export function benchmark(saved, version) {
   const rows = previous?.rows && typeof previous.rows === "object" ? previous.rows : {};
   const retained = Object.fromEntries(Object.entries(rows).filter(([key,row]) => key.startsWith("acid:") && slowPreset(row)));
   const data = previous?.version === version ? {...previous, rows} : {version, rows: retained, complete: false};
+  // A long-running projectM playlist must stay within the heartbeat/remote payload budget.
+  const recent=Object.keys(data.rows).filter(id=>id.startsWith("projectm:"));
   const save = () => saved.set("timings", data);
   return {
     data,
@@ -24,11 +26,15 @@ export function benchmark(saved, version) {
       if (!playing && old?.playing) return;
       if (old && old.height === height && old.playing === playing && Math.abs(old.fps - fps) < 3 &&
           (old.fps < 19) === (fps < 19) && (old.fps < 25) === (fps < 25)) return;
+      if (!old && id.startsWith("projectm:")) {
+        recent.push(id);
+        while (recent.length>48) delete data.rows[recent.shift()];
+      }
       data.rows[id] = {fps, height, playing};
       save();
     },
     done() { data.complete = true; save(); },
-    reset() { data.complete = false; data.rows = {}; save(); },
+    reset() { recent.length=0; data.complete = false; data.rows = {}; save(); },
   };
 }
 

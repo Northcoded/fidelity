@@ -1,5 +1,3 @@
-import {presetIndex, slowPreset} from "../benchmark.js";
-
 // Original, shader-free MilkDrop presets for the Pi. Keep the same WASM instance
 // across preset changes, album reveals and adaptive resolution changes.
 function milk(mode, zoom, rotation, warp, rgb) {
@@ -46,7 +44,7 @@ function runtime() {
 }
 
 export function settings(saved) {
-  const rotation=["Hold",15,30,60,120], gains=[.5,1,1.5,2];
+  const rotation=["Hold",10,20,30,60], gains=[.5,1,1.5,2];
   const read=(key,list)=>list.includes(saved.get(key)) ? saved.get(key) : list[1];
   const state={rotation:read("projectm.rotation",rotation),gain:read("projectm.gain",gains)};
   function cycle(key,list,by) {
@@ -56,24 +54,88 @@ export function settings(saved) {
   return {state, rotate:by=>cycle("rotation",rotation,by), gain:by=>cycle("gain",gains,by)};
 }
 
+// ZIP entries have stable numeric offsets. Only the group counts travel at startup.
+export function collections(local, groups) {
+  const all={name:"All presets",start:0,count:local};
+  const list=[all];
+  if (groups?.length) {
+    list.push({name:"ZIP only",start:local,count:0},{name:"Local",start:0,count:local});
+    for (const [name,count] of groups) {
+      list.push({name,start:all.count,count});
+      all.count+=count;
+      list[1].count+=count;
+    }
+  }
+  return list;
+}
+
+export function step(group,index,by) {
+  return group.start+(index-group.start+by+group.count)%group.count;
+}
+
 export default {
   id:"projectm", name:"projectM", set:"projectm", energy:.7, height:540, resizes:true, card:true,
-  create({canvas,signal,saved,timing,rich}) {
+  create({canvas,signal,saved}) {
     const controls=settings(saved), {state}=controls;
     let bank=defaults, index=0, mod, ptr, load, failure, gone=false, ready=false;
-    let width=canvas.width, height=canvas.height, elapsed=0;
+    let width=canvas.width, height=canvas.height, started=null;
+    let groups, group, name="", loading=false, request, generation=0, failed=0;
+    const position=()=>index-group.start+1;
+    function select(choice) {
+      index=choice;
+      started=null;
+      const current=++generation;
+      request?.abort();
+      request=null;
+      function apply(entry) {
+        if (gone || current!==generation) return;
+        try {
+          load(entry[1]);
+          name=entry[0];
+          failed=0;
+          saved.set("projectm.cursor",{group:group.name,index});
+        } catch (error) {
+          failure=error;
+          saved.set("projectm.cursor",{group:"All presets",index:0});
+        }
+        loading=false;
+      }
+      if (index<bank.length) return apply(bank[index]);
+      loading=true;
+      request=new AbortController();
+      fetch("/api/projectm/pack/"+(index-bank.length),
+        {signal:AbortSignal.any([request.signal,AbortSignal.timeout(5000)])})
+        .then(response=>{if (!response.ok) throw Error("Unreadable preset"); return response.json();})
+        .then(apply).catch(()=>{
+          if (gone || current!==generation) return;
+          if (++failed<Math.min(4,group.count)) return nextPreset(1);
+          group=groups[0];
+          select(0);
+        });
+    }
+    function cycleGroup(by) {
+      if (!ready) return;
+      group=groups[(groups.indexOf(group)+by+groups.length)%groups.length];
+      select(group.start);
+    }
     canvas.id="projectm-screen";
     const label=document.createElement("div");
     label.textContent="Loading projectM…";
     label.style.cssText="position:absolute;inset:0;display:grid;place-items:center;color:white;font-size:36px";
     canvas.after(label);
     async function start() {
-      const [extra]=await Promise.all([
-        fetch("/api/projectm").then(r=>r.json()).catch(()=>[]), runtime(),
+      const [extra,pack]=await Promise.all([
+        fetch("/api/projectm").then(r=>r.json()).catch(()=>[]),
+        fetch("/api/projectm/pack").then(r=>r.json()).catch(()=>({})), runtime(),
       ]);
       if (gone) return;
       if (Array.isArray(extra)) bank=defaults.concat(extra);
-      index=Math.max(0,bank.findIndex(([name])=>name===saved.get("projectm.preset")));
+      groups=collections(bank.length,pack.groups);
+      const cursor=saved.get("projectm.cursor");
+      group=groups.find(g=>g.name===cursor?.group) || groups[0];
+      const previous=saved.get("projectm.preset");
+      index=Number.isInteger(cursor?.index) && cursor.index>=group.start && cursor.index<group.start+group.count
+        ? cursor.index : group.start || Math.max(0,bank.findIndex(([title])=>title===previous));
       const instance=await window.KoelProjectM({canvas, locateFile:name=>"/projectm/"+name});
       if (gone) return;
       mod=instance;
@@ -81,31 +143,24 @@ export default {
       if (init("#"+canvas.id,width,height)!==0) throw Error("projectM requires WebGL 2");
       ptr=mod._malloc(512*4);
       load=mod.cwrap("koel_projectm_load_preset",null,["string"]);
-      load(bank[index][1]);
+      select(index);
       ready=true;
       label.remove();
     }
     start().catch(error=>{failure=error;});
-    function nextPreset(by,manual=true) {
-      if (!ready) return false;
-      const start=(index+by+bank.length)%bank.length;
-      const choice=manual || rich ? start : presetIndex(bank,start,by,
-        name=>slowPreset(timing?.data.rows["projectm:"+name]));
-      if (choice<0 || choice===index) {elapsed=0;return false;}
-      index=choice;
-      elapsed=0;
-      if (manual) saved.set("projectm.preset",bank[index][0]);
-      try { load(bank[index][1]); } catch (error) { failure=error; }
+    function nextPreset(by) {
+      if (!ready || group.count<2) return false;
+      select(step(group,index,by));
       return true;
     }
     return {
-      nextPreset, artwork(){}, busy:()=>!ready,
-      presetKey:()=>ready ? "projectm:"+bank[index][0] : null,
-      skipSlow(){ return nextPreset(1,false); },
+      nextPreset, artwork(){}, busy:()=>!ready || loading,
+      presetKey:()=>ready && !loading ? "projectm:"+index+":"+name.slice(0,60) : null,
       options:()=>[
-        {name:"projectM preset",value:ready?bank[index][0]:"Loading…",change:nextPreset},
-        {name:"Rotate presets",value:state.rotation==="Hold"?"Hold":state.rotation+" s",
-          change(by){controls.rotate(by);elapsed=0;}},
+        {name:"Cycle through",value:ready ? group.name+" ("+group.count+")" : "Loading…",change:cycleGroup},
+        {name:"Change every",value:state.rotation==="Hold"?"Hold":state.rotation===60?"1 min":state.rotation+" s",
+          change(by){controls.rotate(by);started=null;}},
+        {name:"projectM preset",value:ready ? position()+" · "+(loading?"Loading…":name) : "Loading…",change:nextPreset},
         {name:"Visual sensitivity",value:state.gain+"×",change:controls.gain},
       ],
       frame(t,dt) {
@@ -115,7 +170,11 @@ export default {
           width=canvas.width; height=canvas.height;
           mod._koel_projectm_resize(width,height);
         }
-        if (state.rotation!=="Hold" && (elapsed+=dt)>=state.rotation) nextPreset(1,false);
+        if (!loading) {
+          started??=t;
+          if (state.rotation!=="Hold" && t-started>=state.rotation) nextPreset(1);
+        }
+        if (!name) return;
         const wave=signal.wave(512), samples=mod.HEAPF32, offset=ptr>>>2;
         for(let i=0;i<512;i++) samples[offset+i]=Math.max(-1,Math.min(1,(wave[i]-128)*state.gain/128));
         mod._koel_projectm_add_pcm(ptr,512);
@@ -123,6 +182,7 @@ export default {
       },
       dispose() {
         gone=true;
+        request?.abort();
         label.remove();
         if (ptr) mod._free(ptr);
         mod?._koel_projectm_destroy();

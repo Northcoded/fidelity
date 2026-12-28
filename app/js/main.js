@@ -524,7 +524,7 @@ function measure() {
   if(presetMeasured != null) timing.record(preset,presetMeasured,live.height,input.listener.music);
   const measured = live.sample(fps);
   const {scene, height} = live;
-  if (!sweep && preset && presetMeasured != null && slowPreset(timing.data.rows[preset])) {
+  if (!sweep && scene.id !== "projectm" && preset && presetMeasured != null && slowPreset(timing.data.rows[preset])) {
     if (!live.run.skipSlow?.()) return recoverScene(scene, Error("No suitable presets"));
     live.sample = sample();
     live.warm = 2;
@@ -598,7 +598,7 @@ function keepSmooth() {
   if (higher === live.height && live.slow < (modest ? 3 : 6)) return;
   const height = higher > live.height ? higher : tune(live.height, fps, modest);
   if (height === live.height) {
-    if (modest && fps < 19 && live.slow >= 5 && live.scene.id !== "vu" && !crew().held && directing) {
+    if (modest && fps < 19 && live.slow >= 5 && live.scene.id !== "vu" && live.scene.id !== "projectm" && !crew().held && directing) {
       skipped.add(live.scene.id);
       goTo("vu", 0.4);
     }

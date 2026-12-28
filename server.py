@@ -143,6 +143,7 @@ def picture(app, covers, state, path):
 
 def make_handler(app, covers, state, watcher, names, tv, phones, depth):
     performance = PerformanceLog(state)
+    pack = projectm.Pack(state)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -170,6 +171,12 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
             if not self.local():
                 return self.reply({"error": "Open Fidelity on localhost"}, status=403)
             path = unquote(urlsplit(self.path).path)
+            if path == "/api/projectm/pack":
+                return self.reply(pack.catalog())
+            member = re.fullmatch(r"/api/projectm/pack/([0-9]{1,5})", path)
+            if member:
+                entry = pack.read(int(member[1]))
+                return self.reply(entry, status=200 if entry else 404)
             if path == "/api/projectm":
                 return self.reply(projectm.presets(state))
             if path.startswith("/projectm/") and path[10:] in projectm.FILES:
