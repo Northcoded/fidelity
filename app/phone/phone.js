@@ -134,7 +134,7 @@ function visuals() {
         el(
           "button",
           { type: "button", "aria-pressed": id === stage.visual, onclick: () => send({ do: "scene", id }) },
-          el("img", { src: `/phone/${id}.jpg`, alt: "" }),
+          el("img", { src: `/phone/${id}.${["amplifier","scope","liquid-light"].includes(id) ? "svg" : "jpg"}`, alt: "" }),
           el("span", {}, name),
           stage.timings?.[id] && el("small", {}, describe(stage.timings[id])),
         ),
