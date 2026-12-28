@@ -13,6 +13,8 @@
   /api/stage        what the page is showing, for phones used as a remote
   /api/phones       the address a phone should open
   /api/names        may Fidelity name records? (off until you say yes)
+  /api/confirmed    cache confirmed recognition metadata locally
+  /api/listens      record a locally qualified listen
 """
 import argparse
 import hashlib
@@ -199,7 +201,7 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
 
         def do_POST(self):
             size, most = int(self.headers.get("Content-Length") or 0), 2_000_000 if self.path == "/api/identify" else 50_000
-            if not self.local() or size > most or self.path not in ("/api/heartbeat", "/api/identify", "/api/album", "/api/names", "/api/stage", "/api/phones"):
+            if not self.local() or size > most or self.path not in ("/api/heartbeat", "/api/identify", "/api/album", "/api/names", "/api/stage", "/api/phones", "/api/confirmed", "/api/listens"):
                 self.close_connection = True
                 return self.reply({"error": "Not found"}, status=404)
             body = self.rfile.read(size)
@@ -211,6 +213,15 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
                     raise ValueError
             except ValueError:
                 return self.reply({"error": "Not JSON"}, status=400)
+            if self.path in ("/api/confirmed", "/api/listens"):
+                if not names.allowed:
+                    return self.reply({"error": "Record naming is off"}, status=403)
+                try:
+                    result = (names.listens.remember(sent.get("song")) if self.path == "/api/confirmed"
+                              else names.listens.record(sent))
+                    return self.reply(result)
+                except (ValueError, sqlite3.Error, OSError):
+                    return self.reply({"error": "Could not save confirmed listen metadata"}, status=400)
             if self.path == "/api/names":
                 names.allow(sent.get("allowed"))
                 return self.reply(names.status())

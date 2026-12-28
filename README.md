@@ -97,7 +97,20 @@ A container has no TV remote support; use a phone or a keyboard. Your own covers
 
 ## Naming records
 
-The first time you play something, Fidelity asks whether it may name your records. If you say yes, it sends clips of up to 10 seconds to Shazam: the first after about three seconds of music, a second to confirm a new match, then occasional checks to keep its place. Clips are never saved. Say no, and nothing about the music leaves your house; you can choose the cover yourself.
+The first time you play something, Fidelity asks whether it may name your records. If you say yes, it sends clips of up to 10 seconds to Shazam: the first after about three seconds of music, a second, non-overlapping clip to confirm each new track or replay, then occasional checks to keep its place. Matching recording IDs and plausible offset progression are required where available; even a remembered record needs confirmation. Network failures back off automatically, and a stalled recognition worker is restarted. Clips are never saved. Say no, and nothing about the music leaves your house; you can choose the cover yourself.
+
+A predicted next track can appear immediately, but it is shown as checking in Details until fresh recognition agrees. An ambiguous or stale answer cannot qualify a listen.
+
+### Listening history
+
+Turn **Listening history** on in the TV menu to keep play counts privately on your Pi (off by default, and requires record naming). The counter credits audible listening after confirmation, not the position reported by Shazam. A play qualifies at half the known track length or four minutes, whichever is shorter; if the length is unknown, it requires four minutes. Silence, unconfirmed guesses and missed verification checks do not accrue time. A resumed track and retried saves are deduplicated; interrupted or very late recognition may conservatively undercount. No demo playback is counted.
+
+```bash
+fidelity plays --days 7
+fidelity plays --days 30 --json
+```
+
+Counts are stored in the persistent local `state/listening.sqlite3` database, with summaries for tracks, artists and albums. Confirmed recognition metadata is also cached locally when naming is enabled (even if play counts are off), without retaining audio, offsets or fingerprints. This speeds metadata recovery, but is not an offline Shazam replacement; identifying a new clip still needs the provider. No external scrobbling service is required.
 
 If it picks the wrong album, choose another in the menu. Fidelity remembers that choice for the song even after you play a different release containing it.
 

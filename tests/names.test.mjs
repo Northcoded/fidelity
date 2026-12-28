@@ -1,7 +1,7 @@
 // Following a record from the first clip to the last song, with a pretend clock.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { follow, plain } from "../app/js/names.js";
+import { follow, plain, sameRecording } from "../app/js/names.js";
 
 const ALBUM = {
   id: "1",
@@ -15,15 +15,16 @@ const ALBUM = {
 function room(answers, known = false, albumFor = async () => ({ album: ALBUM, others: [] })) {
   let clock = 0;
   const log = [],
-    listener = { music: false, gaps: 0 };
+    listener = { music: false, gaps: 0, db:-20, floor:-60 };
   const f = follow({
     listener,
     now: () => clock,
-    identify: async () => {
+    identify: async (seconds) => {
       const a = answers(clock, listener);
       log.push(`ask ${clock}`);
       if (a instanceof Error) throw a;
-      return { song: a, at: clock - 10, known };
+      if (a?.problem) return a;
+      return { song: a && {...a,offset: a.offset==null?null:Math.max(0,a.offset+10-seconds)}, at: clock-seconds, duration:seconds, known };
     },
     albumFor,
     expect: (s) => log.push(`expect ${s.title} ${clock}`),
@@ -56,17 +57,19 @@ test("names the record after two matching answers, then follows it", async () =>
   await r.run(200);
   assert.deepEqual(
     r.log.filter((l) => !l.startsWith("ask")),
-    ["expect One 4", "album One 8", "soon Two 8", "track Two 103"],
+    ["expect One 4", "album One 8", "soon Two 8", "track Two 103", "expect Two (Remastered) 109"],
   );
-  assert.ok(r.log.filter((l) => l.startsWith("ask")).length <= 4, `asked too often: ${r.log}`);
+  assert.ok(r.log.filter((l) => l.startsWith("ask")).length <= 6, `asked too often: ${r.log}`);
   assert.ok(Math.abs(r.f.position() - (200 - 101)) < 1.5, `${r.f.position()}`);
 });
 
-test("a record it knows needs only one answer", async () => {
+test("even a known record needs two answers", async () => {
   const r = room((t) => song("One", t - 11), true);
   r.listener.music = true;
-  await r.run(10);
-  assert.ok(r.log.includes("album One 4"), `${r.log}`);
+  await r.run(4);
+  assert.equal(r.f.verified,null);
+  await r.run(4);
+  assert.ok(r.log.includes("album One 8"), `${r.log}`);
 });
 
 test("the next song is there as soon as it begins", async () => {
@@ -159,12 +162,12 @@ test("no internet is said once and tried again", async () => {
 });
 
 test("a pause makes it listen again, and the end of the side forgets", async () => {
-  const r = room((t) => song(t < 60 ? "One" : "Two", 5));
+  const r = room((t) => song(t < 60 ? "One" : "Two", t < 60 ? t-11 : t-71));
   r.listener.music = true;
   await r.run(60);
   r.listener.gaps++;
   await r.run(10);
-  assert.ok(r.log.includes("track Two 64"), `${r.log}`);
+  assert.ok(r.log.includes("track Two 68"), `${r.log}`);
   r.listener.music = false;
   await r.run(2);
   assert.equal(r.f.album, null);
@@ -179,7 +182,7 @@ test("titles match across editions, accents and guests", () => {
 });
 
 test("silence suppresses lookups and a gap discards the old candidate", async () => {
-  const r = room(() => song("One", 0));
+  const r = room(t => song("One", t-11));
   Object.assign(r.listener, {music:true, db:-70, floor:-60});
   await r.run(8);
   assert.deepEqual(r.log, []);
@@ -191,4 +194,62 @@ test("silence suppresses lookups and a gap discards the old candidate", async ()
   assert.equal(r.f.album, null);
   await r.run(4);
   assert.equal(r.f.album, ALBUM);
+});
+
+test("different provider recordings do not confirm each other",()=>{
+  assert.equal(sameRecording({title:"One",artist:"Band",provider_id:"1"},{title:"One",artist:"Band",provider_id:"2"}),false);
+  assert.equal(sameRecording(song("One (Live)",0),song("One",0)),false);
+});
+test("offset inconsistency requires fresh evidence", async()=>{
+  const r=room(t=>song("One",t<8?t-11:t-1));
+  r.listener.music=true;
+  await r.run(8);
+  assert.equal(r.f.verified,null);
+  await r.run(4);
+  assert.ok(r.f.verified);
+});
+test("prediction is not verification and a replay gets a fresh occurrence",async()=>{
+  const r=room(t=>song("One",t<96?t-11:t-106));
+  r.listener.music=true;
+  await r.run(95);
+  const id=r.f.verified.id;
+  r.listener.gaps++;
+  await r.run(2);
+  assert.equal(r.f.song.title,"Two");
+  assert.equal(r.f.verified,null);
+  await r.run(17);
+  assert.equal(r.f.verified.song.title,"One");
+  assert.notEqual(r.f.verified.id,id);
+});
+test("late recognition cannot cross a gap",async()=>{
+  let clock=0, resolve;
+  const listener={music:true,gaps:0,db:-20,floor:-60};
+  const f=follow({listener,now:()=>clock,identify:()=>new Promise(r=>resolve=r),albumFor:async()=>({album:ALBUM,others:[]}),ontrack(){},onalbum(){}});
+  f.tick(); clock=3; f.tick();
+  listener.gaps++; clock=4; f.tick();
+  resolve({song:song("One",0),at:0,duration:3});
+  await new Promise(setImmediate);
+  assert.equal(f.verified,null);
+  assert.equal(f.album,null);
+});
+
+test("provider retry-after and catalogue failure recover without losing identification",async()=>{
+  const r=room(t=>t<9?{problem:"provider unavailable",retry_after:8}:song("One",t-11),false,async()=>{throw Error("catalogue offline");});
+  r.listener.music=true;
+  await r.run(11);
+  assert.deepEqual(r.log.filter(x=>x.startsWith("ask")),["ask 4"]);
+  await r.run(10);
+  assert.equal(r.f.verified.song.title,"One");
+  assert.equal(r.f.song.seconds,0);
+  assert.ok(r.f.album);
+});
+
+test("successful periodic resync preserves the occurrence",async()=>{
+  const r=room(t=>song("One",t-11));
+  r.listener.music=true;
+  await r.run(10);
+  const id=r.f.verified.id;
+  await r.run(80);
+  assert.equal(r.f.verified.id,id);
+  assert.ok(r.f.verified.verifiedAt>75);
 });

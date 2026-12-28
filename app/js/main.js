@@ -3,6 +3,7 @@ import { load, setOf, SETS } from "./scenes/index.js";
 import { openMic } from "./mic.js";
 import { openDemo, demoNames } from "./demo.js";
 import { follow, fromServer } from "./names.js";
+import { playHistory } from "./play-history.js";
 import { lyricsView } from "./lyrics.js";
 import { menu as makeMenu } from "./menu.js";
 import { director } from "./director.js";
@@ -96,6 +97,8 @@ let wantLyrics = saved.get("lyrics") ?? true;
 let directing = saved.get("directing") ?? true; // may the visual change by itself?
 let naming = { allowed: false, ready: false, problem: "" }; // may records be named? allowed is null until someone is asked
 let source = null; // who answers questions about the music: the server, or the pretend record
+let historyEnabled = saved.get("listening-history") === true;
+let history = null;
 let follower = null; // what's playing, when records are being named
 let named = null; // the record being played, as the scenes want it
 let fps = 0,
@@ -243,11 +246,14 @@ const pictured = () => (current()?.image ? current() : null);
 // ---------- naming what's playing
 
 function startNaming() {
+  history?.clear();
+  history = null;
   follower = null;
   named = null;
   words.set([]);
   if (!input || (!input.demo && !naming.allowed)) return;
   source = input.demo ? demoNames(input.listener, records) : fromServer(input);
+  if (!input.demo) history = playHistory({save:source.listen});
   follower = follow({
     ...source,
     listener: input.listener,
@@ -609,6 +615,8 @@ function frame(now) {
     }
   }
   follower?.tick();
+  history?.tick({now:now/1000, verified:follower?.verified, album:follower?.album,
+    audible:listener.music && listener.db>=listener.floor+6, enabled:historyEnabled && !!follower && !!naming.allowed && !input.demo});
   const prediction = input.sync?.update(settings["Reference sync"], follower?.song, follower?.position(), now/1000);
   input.audio?.update(now / 1000, dt, prediction);
   // Without names, the pause between songs is the clue.
@@ -896,6 +904,12 @@ const menu = makeMenu($("menu"), () => [
     value: onOff(naming.allowed),
     on: !!naming.allowed,
     change: () => askNaming(!naming.allowed),
+  },
+  {
+    name: "Listening history",
+    value: onOff(historyEnabled),
+    on: historyEnabled,
+    change: () => { saved.set("listening-history", (historyEnabled=!historyEnabled)); if(!historyEnabled) history?.clear(); },
   },
   {
     name: "Details",

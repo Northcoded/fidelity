@@ -153,6 +153,8 @@ class Albums(unittest.TestCase):
 
     def test_reading_shazam(self):
         self.assertIsNone(albums.read_answer({"matches": []}))
+        self.assertIsNone(albums.read_answer({"track": {"title": "One", "subtitle": "Band"}}))
+        self.assertIsNone(albums.read_answer({"track": {"title": "", "subtitle": "Band"}, "matches": [{}]}))
         song = albums.read_answer({"matches": [{"offset": 61.2}], "track": {"title": "Time (2011 Remaster)", "subtitle": "Pink Floyd", "albumadamid": "7", "images": {"coverart": "u"}, "sections": [{"metadata": [{"title": "Album", "text": "X"}, {"title": "Released", "text": "1973"}]}, {"type": "VIDEO"}]}})
         self.assertEqual((song["title"], song["offset"], song["album"], song["year"]), ("Time", 61.2, "X", "1973"))
 
@@ -175,17 +177,31 @@ class Permission(unittest.TestCase):
         self.assertEqual(n.identify(b"x"), {"song": None, "off": True})
 
     def test_one_process_answers_many_clips_and_survives_a_bad_one(self):
-        n = self.names("class Shazam:\n async def recognize(self, clip):\n  if clip == b'bad': raise ValueError('no')\n  return {'track': {'title': clip.decode(), 'subtitle': 'A'}}\n")
+        n = self.names("class Shazam:\n async def recognize(self, clip):\n  if clip == b'bad': raise ValueError('no')\n  return {'track': {'title': clip.decode(), 'subtitle': 'A'}, 'matches': [{'offset': 0}]}\n")
         n.allow(True)
         self.assertEqual(n.identify(b"one")["song"]["title"], "one")
         process = n.process
-        with self.assertRaises(RuntimeError):
-            n.identify(b"bad")
+        self.assertIn("provider error", n.identify(b"bad")["problem"])
+        self.assertGreater(n.identify(b"two")["retry_after"], 0)
+        n.retry_at = 0
         self.assertEqual(n.identify(b"two")["song"]["title"], "two")
         self.assertIs(n.process, process)
         n.process.kill()
         n.process.wait()
         self.assertEqual(n.identify(b"three")["song"]["title"], "three")
+
+    def test_timeout_restarts_worker_and_backs_off(self):
+        n = self.names("import asyncio\nclass Shazam:\n async def recognize(self, clip):\n  if clip == b'bad': raise asyncio.TimeoutError()\n  return {'track': {'title': clip.decode(), 'subtitle': 'A'}, 'matches': [{'offset': 0}]}\n")
+        n.allow(True)
+        self.assertEqual(n.identify(b"one")["song"]["title"], "one")
+        old = n.process
+        self.assertIn("timed out", n.identify(b"bad")["problem"])
+        self.assertIsNone(n.process)
+        self.assertIsNotNone(old.poll())
+        self.assertGreater(n.identify(b"two")["retry_after"], 0)
+        n.retry_at = 0
+        self.assertEqual(n.identify(b"two")["song"]["title"], "two")
+        self.assertIsNot(n.process, old)
 
 
 class Remote(unittest.TestCase):

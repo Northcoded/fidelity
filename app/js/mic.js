@@ -61,7 +61,8 @@ export async function openMic(wanted) {
       const n = Math.min(kept.length, written, Math.floor(seconds * context.sampleRate)),
         from = heard - n / context.sampleRate;
       const samples = Float32Array.from({ length: n }, (_, i) => kept[(written - n + i) % kept.length]);
-      return { from, wav: await toWav(samples, context.sampleRate) };
+      if (n < context.sampleRate * 2.8 || performance.now()/1000-heard>1) throw new Error("Not enough fresh microphone audio");
+      return { from, duration:n/context.sampleRate, wav: await toWav(samples, context.sampleRate) };
     },
     keep: [source, tap],
     close() {
