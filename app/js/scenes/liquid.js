@@ -1,6 +1,6 @@
 // Liquid: a light show of oil and ink on a projector. Slow by nature; the bass swells the drops.
 import { fullscreenShader } from "../gl.js";
-import { stops } from "../palette.js";
+import { stops, HOUSE } from "../palette.js";
 
 // R canvas size, T time, F how far the ink has flowed, K bass, M melody, L brightness, P palette
 const SHADER = `
@@ -85,6 +85,11 @@ export default {
       tune = 0,
       lamp = 0.3;
     return {
+      artwork(album) {
+        palette=album?.palette || HOUSE;
+        const next=stops(palette.list.length > 1 ? palette : {list:[palette.accent,palette.second]});
+        gl.uniform3fv(u.P, next);
+      },
       frame(t, dt) {
         const now = signal.env(0);
         bass = ease(bass, now.kick, dt, now.kick > bass ? 0.05 : 0.35);

@@ -169,6 +169,17 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
             if not self.local():
                 return self.reply({"error": "Open Fidelity on localhost"}, status=403)
             path = unquote(urlsplit(self.path).path)
+            if path in ("/api/feedback", "/api/acid"):
+                # Owner-installed packs only. No upload endpoint or arbitrary filenames.
+                file = state / ("feedback.json" if path == "/api/feedback" else "acid.json")
+                try:
+                    with file.open("rb") as stream:
+                        data = stream.read(512001)
+                    if len(data) <= 512000:
+                        return self.reply(data)
+                except OSError:
+                    pass
+                return self.reply([])
             if path == "/api/events":
                 return self.events()
             if path == "/api/records":

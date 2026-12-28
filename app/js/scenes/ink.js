@@ -1,6 +1,6 @@
 // Ink: coloured ink in dark water, and a real one: the water is simulated. The bass pushes it, the melody pours it.
 import { modern } from "../gl.js";
-import { stops } from "../palette.js";
+import { stops, HOUSE } from "../palette.js";
 
 // How finely the water and the ink are worked out, and how many rounds the pressure gets.
 const PI = { water: 90, ink: 360, rounds: 10 },
@@ -100,6 +100,11 @@ export default {
       tune = 0,
       lamp = 0;
     return {
+      artwork(album) {
+        palette=album?.palette || HOUSE;
+        const next=stops(palette.list.length > 1 ? palette : {list:[palette.accent,palette.second]});
+        colours.set(next);
+      },
       frame(t, real) {
         const dt = Math.min(1 / 30, Math.max(0.004, real)),
           e = signal.env(0);

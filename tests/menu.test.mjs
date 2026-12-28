@@ -46,6 +46,8 @@ test("Acid rotates past slow presets without a dual-render fade on Pi",async t=>
   const run=acid.create({canvas:{getContext:()=>({getExtension:()=>null})},
     signal:{wave:()=>new Uint8Array(1024)},palette:HOUSE,saved,timing,rich:false});
   await new Promise(setImmediate);
+  run.artwork({palette:{...HOUSE}});
+  assert.equal(loaded.length,1);
   for(const time of [1,26,51])run.frame(time,.033);
   assert.deepEqual(loaded,[["a",0],["b",0],["a",0]]);
   timing.record("acid:a",4,360,true);
