@@ -6,6 +6,8 @@ import tarfile
 import tempfile
 import threading
 import urllib.request
+import zipfile
+from pathlib import Path
 
 URL = "https://registry.npmjs.org/@koel-project/projectm-wasm/-/projectm-wasm-1.0.0.tgz"
 SHA = "5a11b66d8d7d98b4bd93656a79bccb6c911078dbaeae78d658bb4d538a6aa6fa"
@@ -49,3 +51,51 @@ def presets(state):
         except OSError:
             continue
     return result
+
+
+class Pack:
+    """Index once per server, read only the requested .milk member. Never extract."""
+
+    def __init__(self, state):
+        self.path = state / "projectm.zip"
+        self.archive = None
+        self.groups = {}
+        self.entries = []
+        self.lock = threading.Lock()
+
+    def catalog(self):
+        with self.lock:
+            if self.archive is None and self.path.is_file():
+                try:
+                    archive = zipfile.ZipFile(self.path)
+                except (OSError, zipfile.BadZipFile):
+                    return {"error": "Cannot open projectm.zip"}
+                groups = {}
+                total = 0
+                for item in archive.infolist():
+                    if not item.filename.lower().endswith(".milk") or not 0 < item.file_size <= 512000:
+                        continue
+                    path = Path(item.filename)
+                    category = path.parts[1] if len(path.parts) >= 3 else "Other"
+                    groups.setdefault(category, []).append(item)
+                    total += 1
+                    if total >= 20000:
+                        break
+                # Keep fades to black away from the first selection.
+                for name in sorted(groups, key=lambda s: (s.startswith("!"), s.casefold())):
+                    self.groups[name] = len(groups[name])
+                    self.entries.extend(groups[name])
+                self.archive = archive
+            return {"groups": list(self.groups.items())}
+
+    def read(self, number):
+        if not 0 <= number < len(self.entries):
+            return None
+        item = self.entries[number]
+        try:
+            data = self.archive.read(item)
+        except (OSError, RuntimeError, zipfile.BadZipFile):
+            return None
+        if b"[preset00]" not in data.lower():
+            return None
+        return [Path(item.filename).stem, data.decode("cp1252", "replace")]

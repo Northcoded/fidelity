@@ -33,7 +33,7 @@ def benchmark(page, url):
         return result
 
     closed = measure("closed")
-    for key in ["ArrowUp", "Enter", "ArrowDown", "ArrowDown", "ArrowDown"]:
+    for key in ["ArrowUp", "Enter"] + ["ArrowDown"] * 4:
         page.keyboard.press(key)
     row = page.locator("#menu .row.here").element_handle()
     assert "Visual sensitivity" in row.inner_text()

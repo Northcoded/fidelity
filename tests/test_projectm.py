@@ -25,3 +25,21 @@ class ProjectMTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 projectm.runtime(Path(folder), "koel_projectm.js")
             self.assertEqual(list(Path(folder).iterdir()), [])
+
+    def test_nested_zip_is_indexed_without_extraction(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            with zipfile.ZipFile(state / "projectm.zip", "w") as archive:
+                archive.writestr("Presets/Waveform/sub/one.milk", "[preset00]" + "x"*171610)
+                archive.writestr("Presets/Reaction/one.MILK", "[preset00]\nzoom=1")
+                archive.writestr("Presets/Reaction/invalid.milk", "bad")
+                archive.writestr("Textures/one.jpg", "ignored")
+            pack = projectm.Pack(state)
+            self.addCleanup(lambda: pack.archive.close() if pack.archive else None)
+            self.assertEqual(pack.catalog()["groups"], [("Reaction", 2), ("Waveform", 1)])
+            self.assertEqual(pack.read(0), ["one", "[preset00]\nzoom=1"])
+            self.assertIsNone(pack.read(1))
+            self.assertGreater(len(pack.read(2)[1]), 171610)
+            self.assertIsNone(pack.read(3))
+            self.assertEqual(len(list(state.iterdir())), 1)

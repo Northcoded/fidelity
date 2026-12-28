@@ -214,7 +214,7 @@ music with `~/.local/bin/fidelity status` on the Pi.
 On the TV open **Settings → Visuals → Set → projectM**. Left and right
 outside the menu switch presets. Pick a preset, choose Hold or a rotation
 interval, and adjust Visual sensitivity without changing microphone levels.
-The TV remembers the last manual choice. Select Feedback or Originals to leave.
+The TV remembers the current collection, preset position and interval. Select Feedback or Originals to leave.
 
 The first selection needs internet access. Fidelity fetches the pinned
 [Koel projectM WebAssembly wrapper](https://github.com/koel/projectm-wasm)
@@ -223,6 +223,22 @@ The wrapper bundles [projectM](https://github.com/projectM-visualizer/projectm)
 4.1.8 under LGPL-2.1. Its license is available at `/projectm/LICENSE`.
 Rendering uses WebGL 2 and the existing listener. Check frame rates with
 `~/.local/bin/fidelity status` during music. Performance varies by preset.
+
+For a large private pack like Cream of the Crop, copy the original ZIP
+from its folder on your computer. The server reads the ZIP directly.
+Back up an existing projectm.zip first if you want to keep it.
+
+```sh
+scp Isosceles_CreamOfTheCrop_MilkdropPresetsPack.zip nick@fidelity.local:.local/share/fidelity/state/projectm.zip.new &&
+ssh nick@fidelity.local 'cd ~/.local/share/fidelity/state && mv projectm.zip.new projectm.zip && systemctl --user restart fidelity-web fidelity-tv'
+```
+
+**Cycle through** offers All presets, ZIP only, Local and each ZIP category.
+**Change every** offers 10, 20 or 30 seconds, 1 minute or Hold. The sequence
+wraps at the end. Timing is independent of the Director and speed ratings.
+The server indexes up to 20,000 .milk members up to 512,000 bytes each.
+Only category counts and the selected preset are requested. Use trusted packs.
+Restart both services after replacing the archive.
 
 Four original presets are built in. To test your own trusted MilkDrop files,
 copy a small selection to the Pi and restart the TV service.
@@ -233,6 +249,6 @@ scp ./*.milk nick@fidelity.local:.local/share/fidelity/state/projectm/
 ssh nick@fidelity.local 'systemctl --user restart fidelity-tv.service'
 ```
 
-The trial loads up to 32 files in filename order, 64 KiB each. External
+The loose folder loads up to 32 files in filename order, 64 KiB each. External
 textures are unsupported. Presets with custom shaders may render differently
 or fail. Remove the offending file and restart if necessary.
