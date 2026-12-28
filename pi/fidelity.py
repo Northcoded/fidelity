@@ -412,17 +412,21 @@ def status():
     if seen > 60:
         active = systemctl("is-active", "--quiet", "fidelity-tv.service").returncode == 0
         return say("TV        browser running, no recent page report" if active else "TV        kiosk stopped")
+    if page.get("version") and page["version"] != version:
+        say(f"TV build  {page['version'][:8]} (installed {version[:8]})")
     if page.get("idle"):
         say("Display   idle")
     say(f"TV        {page.get('fps')} fps, {page.get('scene')} at {page.get('height')}p")
     say(f"Listening {page.get('mic') or 'no microphone'}: {'music' if page.get('music') else 'quiet'}, sound {page.get('sound')} dB, room {page.get('room')} dB, {page.get('bpm') or 'no'} BPM")
-    if page.get("song") or page.get("names"):
+    if page.get("recognition_error"):
+        say(f"Naming    {page['recognition_error']}")
+    elif page.get("song") or page.get("names"):
         say(f"Playing   {page.get('song') or page.get('names')}")
     used = page.get("remote_used")
     say(f"Remote    {page.get('remote')}{f', last used {int((time.time() - used) / 60)} min ago' if used else ', no buttons heard yet' if page.get('remote') == 'connected' else ''}")
     for name, row in (page.get("timings") or {}).items():
         say(f"  {name:12} {row['fps']:2} fps at {row['height']}p" + (" (slow)" if row["fps"] < 25 else "") + ("" if row["playing"] else " (quiet)"))
-    if page.get("waiting"):
+    if page.get("waiting") and page.get("waiting") != page.get("version"):
         say(f"Next      {page['waiting'][:8]}, when the music stops")
 
 

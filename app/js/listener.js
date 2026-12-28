@@ -130,8 +130,10 @@ export function Listener(sr) {
     for (var i = a; i <= b; i++) s += mag[i] * mag[i];
     return Math.sqrt(s);
   }
+  const decay = Math.pow(0.5, 1 / (hz * 7));
+  const weights = Float64Array.from({length:N/2}, (_,i) => Math.sqrt(i));
   function follow(r, v, min) {
-    return Math.max(v, min, r * Math.pow(0.5, 1 / (hz * 7)));
+    return Math.max(v, min, r * decay);
   }
   const referenceBins = EDGES.map(bin);
   const referenceSum = new Float32Array(WIDTH);
@@ -167,12 +169,12 @@ export function Listener(sr) {
     var fl = 0,
       fb = 0;
     for (i = 1; i < N / 2; i++) {
-      mag[i] = (Math.hypot(re[i], im[i]) * 4) / N;
+      mag[i] = (Math.sqrt(re[i]*re[i] + im[i]*im[i]) * 4) / N;
       var l = Math.log(1 + 800 * mag[i]);
       if (i >= b0 && i <= h1) {
         var d = l - prev[i];
         if (d > 0) {
-          fl += d / Math.sqrt(i);
+          fl += d / weights[i];
           if (i <= b1) fb += d;
         }
       }
@@ -400,25 +402,30 @@ export function Listener(sr) {
   let normalizedAt = -1;
   L.bands = function (n) {
     let row = barCache.get(n);
-    if (!row) {row={at:-1,values:new Float32Array(n)};barCache.set(n,row);}
+    if (!row) {
+      const edges = Uint16Array.from({length:n+1}, (_,k) => bin(55 * Math.pow(230,k/n)));
+      row={at:-1,values:new Float32Array(n),edges};
+      barCache.set(n,row);
+    }
     if(row.at===L.hops) return Array.from(row.values);
     const elapsed = row.at < 0 ? 1 : Math.max(1,(L.hops-row.at)/hz*30);
     row.at=L.hops;
     const bs=row.values;
-    var top = 1e-5;
-    for (var i = b0; i < h1; i++) top = Math.max(top, mag[i] * Math.sqrt(i));
     if(normalizedAt!==L.hops) {
+      let top=1e-5;
+      for (let i=b0;i<h1;i++) top=Math.max(top,mag[i]*weights[i]);
       const hops=normalizedAt<0?1:L.hops-normalizedAt;
       rl=Math.max(top,5e-4,rl*Math.pow(.5,hops/(hz*7)));
       normalizedAt=L.hops;
     }
+    const fall = Math.pow(.86,elapsed);
     for (var k = 0; k < n; k++) {
-      var a = bin(55 * Math.pow(230, k / n)),
-        b = Math.max(a, bin(55 * Math.pow(230, (k + 1) / n)) - 1),
+      var a = row.edges[k],
+        b = Math.max(a, row.edges[k+1]-1),
         m = 0;
-      for (i = a; i <= b; i++) m = Math.max(m, mag[i] * Math.sqrt(i));
+      for (let i = a; i <= b; i++) m = Math.max(m, mag[i] * weights[i]);
       var v = Math.max(0, 1 + (20 * Math.log10(m / rl + 1e-6)) / 38) * L.active;
-      bs[k] = Math.max(v, (bs[k] || 0) * Math.pow(.86,elapsed));
+      bs[k] = Math.max(v, (bs[k] || 0) * fall);
     }
     return Array.from(bs);
   };

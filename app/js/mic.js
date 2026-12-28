@@ -44,13 +44,25 @@ export async function openMic(wanted) {
     heard = 0;
   tap.onaudioprocess = (e) => {
     const samples = e.inputBuffer.getChannelData(0);
-    for (const v of samples) kept[written++ % kept.length] = v;
+    const start = written % kept.length, first = Math.min(samples.length, kept.length-start);
+    kept.set(samples.subarray(0, first), start);
+    if (first < samples.length) kept.set(samples.subarray(first));
+    written += samples.length;
     heard = performance.now() / 1000;
     listener.push(samples);
   };
   source.connect(tap);
   tap.connect(context.destination);
 
+  let checked = performance.now()/1000;
+  const watchdog = setInterval(() => {
+    const now = performance.now()/1000;
+    if (!document.hidden && now - Math.max(checked, heard) > 12) {
+      clearInterval(watchdog);
+      mic.onlost?.();
+    }
+    if (document.hidden) checked = now;
+  }, 3000);
   const mic = {
     listener,
     list,
@@ -60,12 +72,16 @@ export async function openMic(wanted) {
     async clip(seconds) {
       const n = Math.min(kept.length, written, Math.floor(seconds * context.sampleRate)),
         from = heard - n / context.sampleRate;
-      const samples = Float32Array.from({ length: n }, (_, i) => kept[(written - n + i) % kept.length]);
+      const samples = new Float32Array(n), start = (written-n)%kept.length;
+      const first = Math.min(n, kept.length-start);
+      samples.set(kept.subarray(start,start+first));
+      if (first < n) samples.set(kept.subarray(0,n-first), first);
       if (n < context.sampleRate * 2.8 || performance.now()/1000-heard>1) throw new Error("Not enough fresh microphone audio");
       return { from, duration:n/context.sampleRate, wav: await toWav(samples, context.sampleRate) };
     },
     keep: [source, tap],
     close() {
+      clearInterval(watchdog);
       track.onended = null;
       tap.onaudioprocess = null;
       stream.getTracks().forEach((t) => t.stop());

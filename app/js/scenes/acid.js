@@ -1,4 +1,5 @@
 // Acid: MilkDrop, through Butterchurn. The presets keep their light and shade; the cover supplies the colour.
+import {presetIndex, slowPreset} from "../benchmark.js";
 import { HOUSE } from "../palette.js";
 
 const HOLD = 24,
@@ -44,7 +45,7 @@ export default {
   card: true, // the host shows the info card over it
   energy: 0.85,
 
-  create({ canvas, signal, palette, saved, timing }) {
+  create({ canvas, signal, palette, saved, timing, rich }) {
     const engine = window.butterchurn.default || window.butterchurn;
     const gl = canvas.getContext("webgl2", {
       alpha: false,
@@ -66,32 +67,29 @@ export default {
       gone = false;
     const favourites = () => saved.get("favourites") || [],
       loved = (i) => favourites().includes(names[i][0]),
-      // Playing only favourites with none chosen would be a blank screen.
-      playable = (i) => {
-        if (saved.get("favourites.only") && names.some((_, k) => loved(k)) && !loved(i)) return false;
-        const row = timing?.data.rows["acid:" + names[i][0]];
-        return !row || row.fps >= 19 || !row.playing || row.height > 360;
-      };
+      blocked = key => !rich && slowPreset(timing?.data.rows["acid:" + key]),
+      select = (start,by) => presetIndex(names,start,by,blocked,saved.get("favourites.only") ? favourites() : []);
+    let failure = null;
     const colours = palette.list.length > 1 ? palette.list : [palette.second, palette.accent];
     const play = (seconds) =>
       visualizer.loadPreset(palette === HOUSE ? names[at][1] : tinted(names[at][1], colours), seconds);
     function step(by, manual=false) {
-      const old=at;
-      for (let n = 0; n < names.length; n++) {
-        at = (at + by + names.length) % names.length;
-        if (manual || playable(at)) return at!==old;
-      }
-      at=old;
-      return false;
+      const start = (at + by + names.length) % names.length;
+      const choice = manual ? start : select(start,by);
+      if (choice < 0 || choice === at) return false;
+      at = choice;
+      return true;
     }
-    (presets ??= fetch("/vendor/presets.json").then((r) => r.json())).then((all) => {
+    (presets ??= fetch("/vendor/presets.json", {signal:AbortSignal.timeout(10000)})
+      .then(r => { if (!r.ok) throw Error("Preset library unavailable"); return r.json(); })
+      .catch(error => {presets=null;throw error;})).then(all => {
       if (gone) return;
       names = Object.entries(all);
-      at = Math.floor(Math.random() * names.length);
-      if (!playable(at)) step(1);
+      at = select(Math.floor(Math.random()*names.length),1);
+      if (at<0) throw Error("No suitable presets");
       play(0);
-      next = 0;
-    });
+      next=0;
+    }).catch(error=>{if(!gone){failure=error;names=[];}});
     return {
       presetKey: () => names[at] ? "acid:" + names[at][0] : null,
       // Called only if this preset is consistently slow at the 360p floor.
@@ -99,7 +97,7 @@ export default {
         if (names.length < 2) return false;
         const old = at;
         step(1);
-        if (at === old || !playable(at)) return false;
+        if (at === old) return false;
         play(0);
         next = 0;
         return true;
@@ -114,7 +112,7 @@ export default {
             value: title(name),
             change(by) {
               step(by,true);
-              play(1);
+              play(rich ? 1 : 0);
               next = 0;
             },
           },
@@ -133,10 +131,11 @@ export default {
         ];
       },
       frame(t, dt) {
+        if (failure) throw failure;
         if (!names.length) return;
         if (!next) next = t + HOLD;
         if (t > next) {
-          if(step(1))play(FADE);
+          if(step(1))play(rich ? FADE : 0);
           next = t + HOLD;
         }
         const wave = signal.wave(1024);

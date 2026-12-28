@@ -23,7 +23,9 @@ It starts with the Pi and keeps itself up to date. Covers are found for you. To 
 | Left, Right | Change the visual |
 | Up, Down, OK | Open the menu: album, lyrics, details and more |
 | Blue or subtitle button, or L on a keyboard | Lyrics on or off |
-| Back | Close the menu |
+| Back | Return to sections, then close the menu |
+
+Settings are grouped into **Visuals**, **Now playing**, **Listening** and **System**. Use Up or Down to choose a section and OK to enter it. Use Left or Right to change a setting. Menu closes the panel immediately. The panel closes after 30 seconds without input.
 
 **Themes** give each kind of music its own lettering, pace and choice of visuals: jazz, soul, rock, electronic, hip-hop and acoustic. Fidelity picks one from the record, or you can choose in the menu. The colours always come from the cover.
 
@@ -44,6 +46,8 @@ Living Cover and a few other visuals need a real graphics card, so a Pi doesn't 
 **Record** keeps its original reveal. As the card fades, a spinning centre label uses the cover and a pickup sweeps over the grooves. The arm approximates a twenty-minute side. Choose Original, Amber or Smoke under Vinyl. Reel to reel and Cassette follow the music with moving spools. VU meters respond to low and high sounds from the same microphone.
 
 **Idle** switches to a dim clock and the last available cover after 90 seconds of silence. Choose Black to blank the picture or Visual to keep rendering. Listening continues. Music or remote input wakes the screen.
+
+Acid skips individual presets measured below 19 fps during music at 360p, including when you select Acid yourself. These exclusions survive updates. **System → Test visuals** clears them so presets can be measured again. The Pi switches presets without rendering two at once. If a visual fails, Fidelity tries Turntable, then VU meters.
 
 The Pi kiosk targets 30 fps. It samples playback after warm-up, remembers reduced resolution per effect for the current release, and keeps menu text sharp. If an automatic effect remains below 19 fps at the minimum resolution, VU meters take over. You can still choose effects manually. The phone's Visuals tab shows frame rate and rendering height. Use Details on the TV for a closer look.
 

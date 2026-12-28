@@ -19,11 +19,12 @@ export function lyricsView(root) {
     fit() {
       const was = root.hidden;
       root.hidden = false;
-      for (const line of roll.children) {
-        line.style.fontSize = "";
-        if (line.scrollWidth > 1700)
-          line.style.fontSize = Math.max(44, Math.floor((88 * 1700) / line.scrollWidth)) + "px";
-      }
+      const nodes = Array.from(roll.children);
+      for (const node of nodes) node.style.fontSize = "";
+      const widths = nodes.map(node => node.scrollWidth);
+      widths.forEach((width, i) => {
+        if (width > 1700) nodes[i].style.fontSize = Math.max(44, Math.floor(88 * 1700 / width)) + "px";
+      });
       root.hidden = was;
     },
     get any() {
@@ -31,8 +32,12 @@ export function lyricsView(root) {
     },
     // Returns the current line, for scenes that show it their own way.
     show(seconds, visible) {
-      let now = -1;
-      if (seconds != null) while (now + 1 < lines.length && lines[now + 1].at <= seconds + 0.25) now++;
+      let now = -1, end = lines.length;
+      while (seconds != null && end-now>1) {
+        const mid = Math.floor((end+now)/2);
+        if (lines[mid].at <= seconds+.25) now=mid;
+        else end=mid;
+      }
       if (now !== at) {
         roll.children[at]?.classList.remove("now");
         roll.children[now]?.classList.add("now");
