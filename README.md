@@ -67,6 +67,8 @@ Use the JSON export to compare days or share a report manually. Each row groups 
 
 ### Recovery and optional Pi settings
 
+**Restart and update** with `~/.local/bin/fidelity restart`. This checks for a release and starts it immediately, even during a record. Desktop autostart does the same after a Pi reboot. Each startup fetch has an eight-second timeout. If the network is unavailable, the installed version starts and the timer retries later. Background updates still wait for the music to stop.
+
 Run `~/.local/bin/fidelity status` to check HDMI detection and recent page activity. Reconnect the TV and select its input. The minute timer checks for a display returning after a disconnect and retries a stalled, previously working kiosk twice. It cannot repair a cable or force an undetected TV online. A lost microphone retries automatically. If Git reports a locked shallow-fetch cache, the updater tries a fresh separate cache and leaves the old one untouched. Four recovery slots bound disk growth; if exhausted, inspect the retained caches after stopping updates. For empty installed files, repeat the installer above. It checks the release and rebuilds the launcher and service files.
 
 **Boot logo** is optional. On a desktop Pi using Plymouth with the script plugin and splash enabled, run the following after the update. The theme changes the system splash and rebuilds the initramfs. The desktop may still appear briefly before Chromium opens. Keep power connected until the command finishes.
