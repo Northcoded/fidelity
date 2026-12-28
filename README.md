@@ -63,6 +63,12 @@ To restore the previous theme, run `sudo bash ~/.local/share/fidelity/current/pi
 
 **Power controls** are disabled by default. On a trusted home network, run `touch ~/.local/share/fidelity/state/allow-phone-power` to let all paired phones restart or shut down the entire Pi. The TV remote tab asks for confirmation. This uses the system's existing permissions. If the OS declines, use SSH. To turn it off, remove the marker with `rm -f ~/.local/share/fidelity/state/allow-phone-power`.
 
+### Visual Engine 2.0
+
+**Amplifier**, **Oscilloscope**, and **Liquid Light** join the existing visuals. The first two use cached 2D graphics and the microphone signal; Liquid Light is a single-pass WebGL shader. Existing **Acid** already runs Butterchurn/MilkDrop. The on-Pi visual benchmark remembers which Acid presets underperform and skips them automatically at minimum resolution unless a visual is manually selected.
+
+See [Visual Engine design and plugin guide](docs/VISUAL-ENGINE.md) for the shared audio feature interface, explicit local-only visual packs, Pi profiling, and the hybrid microphone-versus-precomputed-timeline approach. Cantrip, Hydra, CAVA and Meyda are research candidates, **not** bundled Pi dependencies.
+
 ## Run it in a container
 
 For any computer with a browser and a microphone. [`compose.yaml`](compose.yaml) has everything:

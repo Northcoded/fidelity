@@ -12,6 +12,7 @@ import { invite } from "./invite.js";
 import { fontsFor, themeFor, THEMES, treat, wear } from "./themes.js";
 
 import { benchmark, sample } from "./benchmark.js";
+import { audioFeatures, visualEnergy } from "./audio-features.js";
 import { sides } from "./sides.js";
 import { cardTimer, pacer, tune } from "./listening.js";
 
@@ -380,6 +381,8 @@ function show(needle = false) {
       stage: $("scene"),
       canvas,
       signal: input.listener,
+      audio: input.audio,
+      timing,
       playhead,
       palette: record?.palette || HOUSE,
       record,
@@ -474,7 +477,14 @@ function measure() {
   if (measured == null) return;
   const {scene, height} = live;
   timing.record(scene.id, measured, height, input.listener.music);
+  const preset = live.run.presetKey?.();
+  if (preset) timing.record(preset, measured, height, input.listener.music);
   if (measured >= 25 && input.listener.music) skipped.delete(scene.id);
+  if (!sweep && preset && measured < 19 && height <= 360 && !crew().held &&
+      live.run.skipSlow?.()) {
+    live.sample = sample();
+    return;
+  }
   if (!sweep) return;
   if (measured < 25 && !scene.fixed && height > 360) {
     saved.set("height." + scene.id, {version, height:tune(height,measured,true)});
@@ -490,7 +500,7 @@ function direct() {
   const quiet = l.env(0).pad < 0.25;
   const to = crew().tick({
     current: scenes[wantScene].id,
-    energy: l.energy,
+    energy: input.audio ? visualEnergy(input.audio.current) : l.energy,
     likes: theme().likes,
     quiet,
     busy: live.scene !== scenes[wantScene] || live.run.busy?.(),
@@ -587,6 +597,7 @@ function frame(now) {
       words.set([]);
     }
   }
+  input.audio?.update(now / 1000, dt);
   follower?.tick();
   // Without names, the pause between songs is the clue.
   if (listener.gaps !== gaps) {
@@ -739,6 +750,7 @@ function begin() {
   $("screen").hidden = true;
   wasMusic = false;
   gaps = input.listener.gaps;
+  input.audio = audioFeatures(input.listener);
   startNaming();
   show();
   if (!input.listener.music) tip(input.demo ? "Pretend record. It starts in a moment." : "Drop the needle.", 6000);

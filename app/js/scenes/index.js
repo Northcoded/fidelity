@@ -1,4 +1,9 @@
 import turntable from "./turntable.js";
+import amplifier from "./amplifier.js";
+import scope from "./oscilloscope.js";
+import liquidLight from "./liquid-light.js";
+import { extendVisuals } from "./plugins.js";
+import { packs } from "./visual-packs.js";
 import decks from "./decks.js";
 // Left and right on the remote go through these in order, staying inside one set. To add one, see docs/DEVELOPMENT.md.
 import record from "./record.js";
@@ -11,7 +16,7 @@ import acid from "./acid.js";
 import heritage from "./heritage.js";
 
 // These run on everything, the Pi included. With a graphics card they may show more detail.
-const everywhere = [record, turntable, liquid, ink, dust, prism, ferro, acid, heritage, ...decks];
+const everywhere = extendVisuals([record, turntable, amplifier, scope, liquidLight, liquid, ink, dust, prism, ferro, acid, heritage, ...decks], packs);
 
 // These need a graphics card. A Pi never downloads them.
 const heavy = () =>
