@@ -1,5 +1,6 @@
 // The host: starts the microphone, runs one scene at a time, keeps it smooth, and handles the remote.
 import { load, setOf, SETS } from "./scenes/index.js";
+import { profile, quality } from "./performance.js";
 import { openMic } from "./mic.js";
 import { openDemo, demoNames } from "./demo.js";
 import { follow, fromServer } from "./names.js";
@@ -37,7 +38,8 @@ const saved = {
 };
 
 // Is this a Pi, or a computer without a graphics card? Then it gets the lighter version of everything.
-const modest = !params.has("strong") && (params.has("pi") || /V3D|VideoCore|llvmpipe|SwiftShader|Mali/i.test(graphics()));
+const gpu = graphics();
+const modest = !params.has("strong") && (params.has("pi") || /V3D|VideoCore|llvmpipe|SwiftShader|Mali/i.test(gpu));
 function graphics() {
   const gl = document.createElement("canvas").getContext("webgl"),
     more = gl?.getExtension("WEBGL_debug_renderer_info"),
@@ -53,6 +55,8 @@ const depth =
     .catch(() => false));
 const scenes = [...await load(!modest, depth)];
 
+const stats = profile(), upgrade = quality();
+let navigatingUntil = 0, lastDraw = 0, menuFrame = false;
 const card = cardTimer(), due = pacer(), skipped = new Set();
 const timing = benchmark(saved, version), vinyl = sides(saved);
 for (const [id, row] of Object.entries(timing.data.rows)) {
@@ -424,8 +428,9 @@ function show(needle = false) {
     return recoverScene(scene,e);
   }
   canvas.addEventListener("webglcontextlost", () => {
-    if (live?.canvas === canvas) recoverScene(scene, Error("Graphics context lost"));
+    if (live?.canvas === canvas) recoverScene(live.scene, Error("Graphics context lost"));
   }, {once:true});
+  lastDraw = 0;
   live = { scene, run, canvas, height, full, slow: 0, warm: 3, sample: sample() };
   frames = 0;
   since = performance.now();
@@ -439,6 +444,8 @@ function show(needle = false) {
 const sets = Object.fromEntries(Object.keys(SETS).map((set) => [set, scenes.filter((s) => setOf(s) === set)]));
 const crews = {
   originals: director(sets.originals),
+  feedback: director(sets.feedback, undefined, undefined,
+    { first:"feedback-afterglow", stay:16, least:24, anytime:true }),
   living: director(sets.living, undefined, undefined, { first: "living-build", stay: 40, least: 50, anytime: true }),
 };
 const here = () => setOf(scenes[wantScene]);
@@ -454,7 +461,9 @@ function goTo(id, seconds, needle = false) {
   // The same engine, already running: it turns into the next one.
   if (scene.engine && live?.scene.engine === scene.engine && !changing) {
     live.scene = scene;
-    return needle && pictured() ? live.run.drop(pictured()) : live.run.become(scene.shape);
+    if (needle && pictured() && live.run.drop) return live.run.drop(pictured());
+    live.sample = sample(); live.warm = 2; live.slow = 0;
+    return live.run.become(scene.shape);
   }
   clearTimeout(changing);
   $("scene").style.transition = `opacity ${seconds}s`;
@@ -472,12 +481,12 @@ function startSweep(manual) {
   if (!live || changing || asking()) return;
   menu.hide();
   autoTried = true;
-  const queue = sets.originals.filter(s => (manual || !s.experimental) && (manual || !timing.data.rows[s.id])).map(s => s.id);
+  const queue = [...sets.originals, ...sets.feedback].filter(s => (manual || !s.experimental) && (manual || !timing.data.rows[s.id])).map(s => s.id);
   if (!queue.length) return timing.done();
   if (manual) {
     timing.reset();
     skipped.clear();
-    for (const id of queue) saved.set("height." + id, null);
+    for (const id of queue) saved.set("height." + (scenes.find(s=>s.id===id)?.engine || id), null);
   }
   sweep = { queue, count: queue.length, previous: scenes[wantScene].id, manual };
   nextSample();
@@ -522,7 +531,7 @@ function measure() {
   if (measured >= 25 && input.listener.music) skipped.delete(scene.id);
   if (!sweep) return;
   if (measured < 25 && !scene.fixed && height > 360) {
-    saved.set("height." + scene.id, {version, height:tune(height,measured,true)});
+    saved.set("height." + (scene.engine || scene.id), {version, height:tune(height,measured,true)});
     show();
     return;
   }
@@ -540,6 +549,7 @@ function direct() {
     quiet,
     busy: live.scene !== scenes[wantScene] || live.run.busy?.(),
     moment: live.run.moment?.(),
+    event: input.audio?.current.structure?.event,
   });
   if (to) {
     const next = skipped.has(to) ? (skipped.has("vu") || live.scene.id === "vu" ? live.scene.id : "vu") : to;
@@ -562,7 +572,7 @@ function changeSet(by) {
   tip(SETS[to], 1800);
 }
 function choose(id) {
-  goTo(id, 0.25);
+  goTo(id, modest ? 0.08 : 0.25);
   crew().hold();
   saved.set("scene", scenes[wantScene].id);
   tip(scenes[wantScene].name, 1800);
@@ -576,8 +586,11 @@ function keepSmooth() {
   }
   if (live.warm-- > 0) return;
   live.slow = fps < (modest ? 25 : 42) ? live.slow + 1 : 0;
-  if (live.slow < (modest ? 3 : 6)) return;
-  const height = tune(live.height, fps, modest);
+  const key = live.scene.engine || live.scene.id;
+  const higher = modest && !params.has("height")
+    ? upgrade(key,live.height,live.full,fps,performance.now(),input.listener.music) : live.height;
+  if (higher === live.height && live.slow < (modest ? 3 : 6)) return;
+  const height = higher > live.height ? higher : tune(live.height, fps, modest);
   if (height === live.height) {
     if (modest && fps < 19 && live.slow >= 5 && live.scene.id !== "vu" && !crew().held && directing) {
       skipped.add(live.scene.id);
@@ -656,7 +669,7 @@ function frame(now) {
     if (updateWaiting) location.reload();
     return;
   }
-  if (asleep) { since = now; frames = 0; live.warm = 2; }
+  if (asleep) { lastDraw = 0; since = now; frames = 0; live.warm = 2; }
   direct();
   // A scene may show the line itself, and one that only sometimes does says when.
   const itself = live.run.lyric && (live.run.sings?.() ?? true),
@@ -671,7 +684,20 @@ function frame(now) {
     disableGPU("WebGPU device lost");
     return;
   }
-  try { live.run.frame(now / 1000, dt, visible); }
+  // Keep listening and servicing controls, even when the background is paused.
+  const navigating = modest && (menu.open || invitation.open || now < navigatingUntil);
+  if (navigating !== menuFrame) {
+    menuFrame = navigating;
+    frames = 0; since = now; lastDraw = 0;
+    live.sample = sample(); live.presetSample = sample();
+    live.measuredAt = 0;
+  }
+  if (navigating && now < navigatingUntil && window.booted) return;
+  if (navigating && lastDraw && now-lastDraw < 150) return;
+  if (lastDraw && !navigating && !changing && !document.hidden) stats.frame(now-lastDraw);
+  const elapsed = lastDraw ? Math.min(.2,(now-lastDraw)/1000) : dt;
+  lastDraw = now;
+  try { live.run.frame(now / 1000, elapsed, visible); }
   catch (error) {
     if (live.scene.experimental) disableGPU("WebGPU error");
     else recoverScene(live.scene, error);
@@ -679,6 +705,10 @@ function frame(now) {
   }
   if (!window.booted) ((window.booted = true), beat());
 
+  if (navigating) {
+    if (now-since >= 1000) { menu.draw(); drawDetails(); since=now; }
+    return;
+  }
   frames++;
   if (now - since < 1000) return;
   fps = (1000 * frames) / (now - since);
@@ -706,6 +736,8 @@ function drawDetails() {
     input.name,
     `Sound ${l.db.toFixed(0)} dB, room ${l.floor.toFixed(0)} dB`,
     `${fps.toFixed(0)} fps, ${live.height}p`,
+    input.health,
+    input.audio?.current.structure?.bar ? "Bar " + input.audio.current.structure.bar : "",
     follower?.state,
     input.sync && settings["Reference sync"] !== "Off" && "Reference: " + input.sync.status,
     follower?.album && follower.took && `Named in ${follower.took.toFixed(0)} s`,
@@ -906,11 +938,11 @@ function toggleLyrics() {
 }
 const groups = {
   "Now playing": ["Now playing", "Lyrics", "Album", "Record", "Side starts here"],
-  Listening: ["Name my records", "Listening history", "Reference sync"],
+  Listening: ["Reconnect microphone", "Name my records", "Listening history", "Reference sync"],
   System: ["Idle", "Phone remote", "Details", "Test visuals", "GPU lab", "Start screen"],
 };
 const menu = makeMenu($("menu"), () => [
-  ...(sets.living.length ? [{ name: "Set", value: SETS[here()], change: changeSet }] : []),
+  ...(sets.living.length || sets.feedback.length ? [{ name: "Set", value: SETS[here()], change: changeSet }] : []),
   { name: "Visual", value: scenes[wantScene].name, change: changeScene },
   { name: "GPU lab", value: gpuState, change: toggleGPU },
   ...(live?.run.options?.() || []),
@@ -962,6 +994,7 @@ const menu = makeMenu($("menu"), () => [
     on: details,
     change: () => (saved.set("details", (details = !details)), drawDetails()),
   },
+  ...(input && !input.demo ? [{name:"Reconnect microphone", change:()=>listen()}] : []),
   { name: "Phone remote", change: () => (menu.hide(), invitation.show()) },
   { name: "Start screen", change: home },
 ].map(row => ({...row, group:Object.keys(groups).find(key => groups[key].includes(row.name)) || "Visuals"})), {
@@ -971,6 +1004,7 @@ const menu = makeMenu($("menu"), () => [
 
 function press(key) {
   if (sweep) return endSweep(false);
+  navigatingUntil = performance.now() + 180;
   awakeUntil = performance.now() + 15000;
   if (!$("screen").hidden) {
     const buttons = [...$("screen").querySelectorAll("button")],
@@ -1026,6 +1060,8 @@ function beat() {
     version,
     ok: true,
     idle,
+    ...stats.report(), gpu, display: innerWidth+"×"+innerHeight+" @"+devicePixelRatio,
+    capture: input?.capture, mic_health: input?.health,
     timings: modest ? timing.data.rows : undefined,
     fps: idle ? 0 : Math.round(fps),
     target_fps: modest ? 30 : 60,
@@ -1071,7 +1107,9 @@ let lastKey = 0;
 events.addEventListener("key", (e) => {
   if (e.data === "ok" && performance.now() - lastKey < 400) return; // held down
   if (e.data === "ok") lastKey = performance.now();
+  const received = performance.now();
   press(e.data);
+  requestAnimationFrame(()=>stats.remote(performance.now()-received));
 });
 
 // ---------- phones
@@ -1135,12 +1173,14 @@ const BUTTONS = {
   key: ({ key }) => Object.values(KEYS).includes(key) && press(key),
   scene({ id }) {
     if (!live || !scenes.some((s) => s.id === id)) return;
+    navigatingUntil = performance.now() + 180;
     awakeUntil = performance.now() + 15000;
     if (sweep) endSweep(false);
     choose(id);
   },
   row({ name, by }) {
     if (sweep && name !== "Test visuals") endSweep(false);
+    navigatingUntil = performance.now() + 180;
     awakeUntil = performance.now() + 15000;
     if (!live || NOT_ON_PHONES.includes(name)) return;
     menu

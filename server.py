@@ -86,6 +86,7 @@ class Watcher:
         self.app, self.covers, self.state, self.dev = app, covers, state, dev
         self.sent, self.settings = [], 0  # buttons pressed on the remotes, and how often settings changed
         self.changed = threading.Condition()
+        self.generation = self.sequence = 0
         self.look()
 
     def look(self):
@@ -99,11 +100,18 @@ class Watcher:
 
     def wake(self):
         with self.changed:
+            self.generation += 1
             self.changed.notify_all()
 
     def send(self, event, data):
-        self.sent = [*self.sent[-20:], (time.time(), event, data)]
-        self.wake()
+        with self.changed:
+            self.sequence += 1
+            self.sent = [*self.sent[-20:], (self.sequence, event, data)]
+            self.wake()
+
+    def wait_for_change(self, generation):
+        with self.changed:
+            self.changed.wait_for(lambda: self.generation != generation, timeout=15)
 
     def press(self, key):
         self.send("key", key)
@@ -285,9 +293,11 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
             self.end_headers()
             self.close_connection = True
             sent = {"version": None, "records": watcher.records, "settings": watcher.settings}
-            key_time = time.time()
+            cursor = watcher.sequence
             try:
                 while True:
+                    # Snapshot before writing. A key arriving during flush must wake us too.
+                    generation = watcher.generation
                     if sent["version"] != watcher.version:
                         sent["version"] = watcher.version
                         self.wfile.write(f"event: version\ndata: {json.dumps({'version': watcher.version, 'now': watcher.now})}\n\n".encode())
@@ -297,14 +307,13 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
                     if sent["settings"] != watcher.settings:
                         sent["settings"] = watcher.settings
                         self.wfile.write(b"event: names\ndata: {}\n\n")
-                    for when, event, data in watcher.sent:
-                        if when > key_time:
-                            key_time = when
+                    for seq, event, data in watcher.sent:
+                        if seq > cursor:
+                            cursor = seq
                             self.wfile.write(f"event: {event}\ndata: {data}\n\n".encode())
                     self.wfile.write(b": still here\n\n")
                     self.wfile.flush()
-                    with watcher.changed:
-                        watcher.changed.wait(timeout=15)
+                    watcher.wait_for_change(generation)
             except OSError:
                 pass  # the page went away
 

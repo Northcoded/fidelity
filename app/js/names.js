@@ -203,10 +203,13 @@ async function post(path, body, seconds=55) {
   try {
     const reply=await fetch(path,{method:"POST",body,signal:controller.signal});
     const result=await reply.json();
+    if(path==="/api/identify" && result.error && result.retry_after)
+      return {problem:result.error, retry_after:result.retry_after};
     if(!reply.ok||result.error) throw new Error(result.error||"Request failed");
     return result;
   } catch(e) {
     if(e.name==="AbortError") throw new Error("Recognition request timed out");
+    if(path==="/api/identify" && e instanceof TypeError) throw new Error("Cannot reach Fidelity recognition server");
     throw e;
   } finally {clearTimeout(timer);}
 }
@@ -214,7 +217,7 @@ async function post(path, body, seconds=55) {
 export const fromServer = (input) => ({
   async identify(seconds) {
     const clip = await input.clip(seconds);
-    return { ...(await post("/api/identify", clip.wav)), at: clip.from, duration:clip.duration };
+    return { ...(await post("/api/identify", clip.wav, 72)), at: clip.from, duration:clip.duration };
   },
   confirm: song=>post("/api/confirmed",JSON.stringify({song}),10),
   listen: event=>post("/api/listens",JSON.stringify(event),10),

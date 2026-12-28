@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Runs Fidelity on the Pi and keeps it up to date.
 
+  fidelity doctor       sample CPU, display, capture and Pi health
   fidelity status       what is running, and how well
   fidelity update       check for a new version now
   fidelity rollback     go back to the last version that worked
@@ -448,7 +449,13 @@ def status():
     if page.get("idle"):
         say("Display   idle")
     say(f"TV        {page.get('fps')} fps, {page.get('scene')} at {page.get('height')}p")
+    if page.get("frame_p95"):
+        say(f"Frames    p95 {page['frame_p95']} ms, worst {page['frame_max']} ms")
+    if page.get("remote_frame") is not None:
+        say(f"Remote UI last browser event to animation frame {page['remote_frame']} ms")
     say(f"Listening {page.get('mic') or 'no microphone'}: {'music' if page.get('music') else 'quiet'}, sound {page.get('sound')} dB, room {page.get('room')} dB, {page.get('bpm') or 'no'} BPM")
+    if page.get("capture"):
+        say(f"Capture   {page['capture']} · {page.get('mic_health')}")
     if page.get("recognition_error"):
         say(f"Naming    {page['recognition_error']}")
     elif page.get("song") or page.get("names"):
@@ -483,12 +490,73 @@ def rollback():
     go_back("Asked to go back.")
 
 
+def doctor():
+    """Read-only, usable over SSH, even when the desktop tools are absent."""
+    page = load("heartbeat.json")
+    age = time.time() - page.get("time", 0)
+    say("Release   " + (current() or "none")[:8])
+    if age <= 60:
+        say(f"Display   {page.get('display')} · {page.get('gpu')}")
+        say(f"Visual    {page.get('scene')} {page.get('height')}p {page.get('fps')} fps")
+        say(f"Frame ms  p95 {page.get('frame_p95')} worst {page.get('frame_max')} remote to frame {page.get('remote_frame')}")
+        say(f"Audio     {page.get('capture')} · {page.get('mic_health')} · {page.get('sound')} dB")
+        say("Naming    " + (page.get("recognition_error") or "no reported error"))
+    else:
+        say("No recent TV report. Check fidelity status.")
+    say(f"Load      {os.getloadavg()[0]:.2f} over 1 min on {os.cpu_count()} CPUs")
+
+    def probe(*args):
+        try:
+            return run(*args, timeout=4)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    for arg in ("measure_temp", "get_throttled"):
+        result = probe("vcgencmd", arg)
+        if result:
+            say(result)
+    for scope in ([], ["--user"]):
+        units = probe("systemctl", *scope, "list-units", "--type=service", "--state=running",
+                      "--no-legend", "--no-pager", "--plain")
+        optional = ("cups", "bluetooth", "ModemManager", "tracker-", "gvfs-", "packagekit", "vnc", "wayvnc", "rpi-connect")
+        found = [line.split()[0] for line in units.splitlines() if line.strip() and line.startswith(optional)]
+        if found:
+            say("Running (check use and CPU before disabling) " + ", ".join(found))
+
+    def sample():
+        rows = {}
+        for path in Path("/proc").glob("[0-9]*/stat"):
+            try:
+                name, fields = path.read_text().rsplit(")", 1)
+                fields = fields.split()
+                rows[(name.split("(", 1)[1], path.parent.name, fields[19])] = int(fields[11]) + int(fields[12])
+            except (OSError, ValueError, IndexError):
+                continue
+        return rows
+
+    start = time.monotonic()
+    first = sample()
+    time.sleep(1)
+    second = sample()
+    scale = 100 / (os.sysconf("SC_CLK_TCK") * (time.monotonic() - start))
+    totals = {}
+    for key, ticks in second.items():
+        name = key[0]
+        totals[name] = totals.get(name, 0) + (ticks - first.get(key, ticks)) * scale
+    say("CPU over 1 second (100% = one core)")
+    for name in sorted(totals, key=totals.get, reverse=True)[:8]:
+        if totals[name] > 0:
+            say(f"  {name!r:20} {totals[name]:5.1f}%")
+
+
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "tv":
         return tv()
     if command == "logs":
         os.execvp("journalctl", ["journalctl", "--user", "-f", "-n", "50", "-u", "fidelity-web", "-u", "fidelity-update", "-u", "fidelity-tv"])
+    if command == "doctor":
+        return doctor()
     if command == "status":
         return status()
     if command in ("performance", "plays"):

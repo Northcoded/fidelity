@@ -37,34 +37,64 @@ export async function openMic(wanted) {
   }
   const listener = Listener(context.sampleRate);
   const source = context.createMediaStreamSource(stream);
-  const tap = context.createScriptProcessor(1024, 1, 1);
+  let tap, worklet = false;
+  try {
+    await context.audioWorklet.addModule(new URL("./capture.js", import.meta.url));
+    tap = new AudioWorkletNode(context,"fidelity-capture",{channelCount:1,channelCountMode:"explicit"});
+    worklet = true;
+  } catch {
+    tap = context.createScriptProcessor(1024, 1, 1);
+  }
   // The last 12 seconds, in memory only, for naming the record.
   const kept = new Float32Array(Math.ceil(context.sampleRate * 12));
   let written = 0,
     heard = 0;
-  tap.onaudioprocess = (e) => {
-    const samples = e.inputBuffer.getChannelData(0);
+  let sequence = 0, mutedSince = null, weakSince = null, health = "starting";
+  function accept(samples) {
     const start = written % kept.length, first = Math.min(samples.length, kept.length-start);
     kept.set(samples.subarray(0, first), start);
     if (first < samples.length) kept.set(samples.subarray(first));
     written += samples.length;
     heard = performance.now() / 1000;
     listener.push(samples);
-  };
+  }
+  if (worklet) {
+    tap.port.onmessage = ({data}) => {
+      tap.port.postMessage(1);
+      if (context.currentTime - data.time > .5) { written = 0; return; }
+      if (sequence + 1 !== data.sequence) written = 0;
+      sequence = data.sequence;
+      accept(data.samples);
+    };
+    tap.onprocessorerror = () => mic.onlost?.();
+  } else tap.onaudioprocess = e => accept(e.inputBuffer.getChannelData(0));
   source.connect(tap);
   tap.connect(context.destination);
 
   let checked = performance.now()/1000;
   const watchdog = setInterval(() => {
     const now = performance.now()/1000;
-    if (!document.hidden && now - Math.max(checked, heard) > 12) {
+    if (document.hidden) {
+      checked = now;
+      mutedSince = weakSince = null;
+      return;
+    }
+    mutedSince = track.muted ? mutedSince ?? now : null;
+    weakSince = listener.db < -74 && !listener.music ? weakSince ?? now : null;
+    health = mutedSince !== null ? "muted" : weakSince !== null && now-weakSince >= 30
+      ? "very quiet · check mic if music is playing" : "receiving";
+    if (context.state === "suspended") context.resume().catch(()=>{});
+    if (track.readyState === "ended" || now - Math.max(checked, heard) > 12 ||
+        (mutedSince !== null && now-mutedSince >= 12)) {
       clearInterval(watchdog);
       mic.onlost?.();
     }
-    if (document.hidden) checked = now;
+
   }, 3000);
   const mic = {
     listener,
+    capture: worklet ? "AudioWorklet" : "ScriptProcessor fallback",
+    get health() { return health; },
     list,
     id: track.getSettings().deviceId || wanted || "",
     name: track.label || "Microphone",
@@ -83,7 +113,12 @@ export async function openMic(wanted) {
     close() {
       clearInterval(watchdog);
       track.onended = null;
-      tap.onaudioprocess = null;
+      if (worklet) {
+        tap.onprocessorerror = tap.port.onmessage = null;
+        tap.port.close();
+      } else tap.onaudioprocess = null;
+      source.disconnect();
+      tap.disconnect();
       stream.getTracks().forEach((t) => t.stop());
       context.close();
     },

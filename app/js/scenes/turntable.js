@@ -25,7 +25,7 @@ export function motion(rpm, playing, dt) {
 }
 
 export default {
-  id: "turntable", name: "Turntable", energy: .4, height: 1080, fixed: true, card: true,
+  id: "turntable", name: "Turntable", energy: .4, height: 1080, resizes: true, card: true,
   create({stage, canvas, signal, saved, record, playhead}) {
     canvas.hidden = true;
     const room = document.createElement("div");
@@ -69,13 +69,21 @@ export default {
     }
     Object.keys(options).forEach(key => finish(key));
     const label = $(".label"), glint = $(".glint"), arm = $(".pickup2"), lamp = $(".speed i");
-    let rpm = 0, angle = 0, travel = 78, elapsed = 0, playing = false;
+    let lastHeight, lastArm, lastLamp, rpm = 0, angle = 0, travel = 78, elapsed = 0, playing = false;
     return {
       artwork, side, drop: artwork,
       options: () => Object.keys(options).map(name => ({
         name, value: room.dataset[name.toLowerCase()], change: by => finish(name,by),
       })),
       frame(t,dt) {
+        if (lastHeight !== canvas.height) {
+          lastHeight = canvas.height;
+          // Render the deck at the chosen scale. The host card and menu stay full-size.
+          const scale = Math.min(1, lastHeight/1080);
+          room.style.zoom = scale;
+          room.style.transform = 'scale(' + 1/scale + ')';
+          room.classList.toggle("light", lastHeight <= 540);
+        }
         if (playing !== signal.music) {
           playing = signal.music;
           room.classList.toggle("playing",playing);
@@ -83,14 +91,17 @@ export default {
         }
         rpm = motion(rpm, playing, dt);
         angle = (angle + rpm * dt * 6) % 360;
+        if (lastArm != null && !playing && rpm < .01 && Math.abs(travel-78)<.01) return;
         label.style.transform = `rotate(${angle}deg)`;
-        glint.style.transform = `rotate(${Math.sin(angle*Math.PI/180)*2 + Math.sin(t*.32)*4}deg)`;
-        lamp.style.opacity = playing ? .55 + .4*signal.level() : .14;
+        if (lastHeight > 540) glint.style.transform = `rotate(${Math.sin(angle*Math.PI/180)*2 + Math.sin(t*.32)*4}deg)`;
+        const light = playing ? Math.round((.55 + .4*signal.level())*20)/20 : .14;
+        if (lastLamp !== light) lamp.style.opacity = lastLamp = light;
         if (playing) elapsed += dt;
         const fraction = playhead?.() ?? Math.min(1, elapsed / 1200);
         const target = playing && rpm > 27 ? 125 + fraction*20 : 78;
         travel += (target - travel) * (1 - Math.exp(-dt*3));
-        arm.style.transform = `rotate(${travel}deg)`;
+        const pose = travel.toFixed(2);
+        if (lastArm !== pose) arm.style.transform = 'rotate(' + (lastArm=pose) + 'deg)';
       },
     };
   },

@@ -53,6 +53,20 @@ The Pi kiosk targets 30 fps. It samples playback after warm-up, remembers reduce
 
 **Test visuals** cycles through the Pi effects and returns to your selection. Press Back to stop. In Clock mode the Pi also tries unmeasured visuals after 25 seconds of quiet on a new release. Music stops this automatic test immediately. A manual run can test during music and resets previous results. The phone’s Visuals tab and `~/.local/bin/fidelity status` show the median of three one-second samples after warm-up. Quiet results are provisional. Playback measurements take priority.
 
+### Feedback and the musical director
+
+Choose **Visuals → Set → Feedback** on the TV. Left and Right move through Afterglow, Gravity, Kaleidoscope, Event Horizon, Phosphor, Plasma, Stardust, Echo, Magnetic and Bloom. These scenes share WebGL 2 feedback buffers. They use the current sleeve colours when available. Echo also draws the cover itself. With no artwork, the waveform and house palette take over.
+
+The director estimates four-beat bars, four-bar phrases, builds, breakdowns and drops locally. These are musical cues and can be wrong, especially for irregular rhythms. A manual selection stays in place until the next side. On Pi the background slows while navigating. After sustained smooth playback, Fidelity tries a higher resolution within the visual's limit. Slow playback delays another increase for 90 seconds.
+
+### Diagnosing the TV over SSH
+
+Run `~/.local/bin/fidelity doctor` during playback. It samples process CPU for one second and reports browser viewport, graphics renderer, capture path, Pi temperature and throttle flags when available. It lists optional running services for inspection and changes no settings. A running service may use almost no CPU. Check actual usage before stopping anything.
+
+Frame times cover the last 180 sampled drawing intervals across visuals. Remote timing starts when Chromium receives the HDMI-CEC event and ends at its next animation callback. It excludes TV transmission, server transport and final screen presentation. The TV refreshes the report every ten seconds.
+
+Microphone capture uses AudioWorklet when available, with a ScriptProcessor fallback. The browser discards interrupted recognition clips and retries stalled, disconnected or persistently muted streams. A very low level for 30 seconds can also mean a quiet room. If a record is playing, use **Listening → Reconnect microphone** to reopen capture. This leaves system audio services alone.
+
 ### Daily performance history
 
 Fidelity samples the existing heartbeat at most once every 30 seconds, recording visual ID, release, resolution, FPS, playback/quiet/idle state, and CPU temperature/load when available. It retains 30 local calendar days in a small SQLite database under the state directory. No audio, artist or track names, microphone names, network addresses or credentials are included. Uploading is not enabled.

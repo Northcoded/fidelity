@@ -43,7 +43,7 @@ const node=(tag,cls,text)=>{
   if(text!=null)n.textContent=text; return n;
 };
 export function menu(root, rows, {caption=()=>"",onerror=()=>{}}={}) {
-  let timer, previous="";
+  let timer, previous="", selected;
   const nav=menuNavigation();
   root.setAttribute("role","dialog");
   root.setAttribute("aria-label","Fidelity settings");
@@ -56,8 +56,18 @@ export function menu(root, rows, {caption=()=>"",onerror=()=>{}}={}) {
     if(!group) return;
     const subtitle=caption();
     // FPS/status polling must not replace DOM or focus if nothing changed.
-    const key=JSON.stringify([group.name,row?.name,inside,subtitle,groups.map(g=>[g.name,g.rows.map(({name,value,on})=>[name,value,on])])]);
-    if(key===previous)return;
+    const key=JSON.stringify([group.name,inside,subtitle,groups.map(g=>[g.name,g.rows.map(({name,value,on})=>[name,value,on])])]);
+    if(key===previous) {
+      if(inside && selected!==row?.name) {
+        selected=row?.name;
+        const entries=root.querySelector(".menu-entries");
+        entries.querySelector(".here")?.classList.remove("here");
+        entries.children[group.rows.findIndex(r=>r.name===selected)]?.classList.add("here");
+        reveal(entries);
+      }
+      return;
+    }
+    selected=row?.name;
     previous=key;
     const head=node("header","menu-header"), label=node("div","menu-title","Settings");
     head.append(label,node("div","menu-caption",subtitle));
@@ -89,6 +99,9 @@ export function menu(root, rows, {caption=()=>"",onerror=()=>{}}={}) {
     footer.append(node("span","",inside?"↑ ↓  Select    ← →  Change    OK  Confirm":"↑ ↓  Section    OK  Open"),
       node("span","",inside?"Back  Sections":"Back  Close"));
     root.replaceChildren(head,body,footer);
+    reveal(entries);
+  }
+  function reveal(entries) {
     const active=entries.querySelector(".here");
     if(active && (active.offsetTop<entries.scrollTop||active.offsetTop+active.offsetHeight>entries.scrollTop+entries.clientHeight))
       entries.scrollTop=Math.max(0,active.offsetTop-entries.clientHeight/2);

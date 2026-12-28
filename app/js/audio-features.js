@@ -1,3 +1,4 @@
+import { structure } from "./structure.js";
 // One derived music state per visual frame. Uses the FFT Fidelity already runs
 // in Listener: no second microphone, browser AudioContext or FFT is created.
 // This is the interface for future Meyda/CAVA/predictive adapters.
@@ -6,6 +7,7 @@ const smooth = (from, to, dt, attack, release) =>
   from + (to - from) * (1 - Math.exp(-Math.max(0, dt) / (to > from ? attack : release)));
 
 export function audioFeatures(signal) {
+  const track = structure();
   let bass = 0, brightness = 0, motion = 0, previous = 0, last = null;
   const silence = {bass:0, mid:0, treble:0, level:0, brightness:0, motion:0,
     onset:0, energy:0, bpm:0, phase:-1, music:false, bands:[], waveform:new Uint8Array(0)};
@@ -32,6 +34,7 @@ export function audioFeatures(signal) {
         music, bands, waveform:signal.wave(256),
         prediction: music ? prediction : null,
       };
+      this.current.structure = track(t,this.current);
       return this.current;
     },
     get current() { return this._current || silence; },
