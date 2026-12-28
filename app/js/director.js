@@ -22,7 +22,7 @@ export function director(
   // Every scene can come up. The ones that suit the music, and haven't been on lately, come up more.
   function pick(current, energy, likes = {}) {
     const odds = scenes
-      .filter((s) => s.id !== current)
+      .filter((s) => s.id !== current && !s.experimental)
       .map((s) => [
         s.id,
         (Math.exp(-(((s.energy - energy) / 0.28) ** 2)) + 0.03) *
@@ -30,7 +30,7 @@ export function director(
           (likes[s.id] ?? 1),
       ]);
     let roll = random() * odds.reduce((sum, [, o]) => sum + o, 0);
-    return (odds.find(([, o]) => (roll -= o) <= 0) || odds.at(-1))[0];
+    return (odds.find(([, o]) => (roll -= o) <= 0) || odds.at(-1))?.[0] || null;
   }
 
   return {

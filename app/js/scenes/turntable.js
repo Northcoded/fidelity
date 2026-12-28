@@ -5,12 +5,13 @@ function grain(canvas, metal) {
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
   const c = canvas.getContext("2d");
   const {width, height} = canvas;
-  for (let i = 0; i < 3300; i++) {
+  for (let i = 0; i < 320; i++) {
     const y = random() * height, x = random() * width;
     c.beginPath();
     c.strokeStyle = random() > .5 ? "#fff2" : "#19070026";
-    c.lineWidth = random() * 1.3;
-    for (let j = 0; j <= width; j += 6) {
+    c.lineWidth = .35 + random() * 1.2;
+    c.moveTo(0,y);
+    for (let j = 0; j <= width; j += 20) {
       const knot = Math.exp(-(((j - 630) / 170) ** 2)) * Math.sin(y / 40);
       const dy = metal ? 0 : 11*knot + 3*Math.sin(y*.07+j*.012) + 1.3*Math.sin(j*.043+y*.04);
       if (!metal || Math.abs(j-x)<180) c.lineTo(j, y + dy + random()*.6);

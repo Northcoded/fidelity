@@ -134,7 +134,7 @@ function visuals() {
         el(
           "button",
           { type: "button", "aria-pressed": id === stage.visual, onclick: () => send({ do: "scene", id }) },
-          el("img", { src: `/phone/${id}.jpg`, alt: "" }),
+          el("img", { src: `/phone/${id}.${["amplifier","scope","liquid-light","interference"].includes(id) ? "svg" : "jpg"}`, alt: "" }),
           el("span", {}, name),
           stage.timings?.[id] && el("small", {}, describe(stage.timings[id])),
         ),
@@ -147,6 +147,8 @@ function visuals() {
         draw();
       }),
     el("div", {}, ...stage.rows.filter((r) => r !== set && r !== lyrics).map(row)),
+    el("p", {}, el("a", {href:"https://www.geisswerks.com/cantrip/",target:"_blank",rel:"noopener noreferrer"},
+      "Cantrip technology preview (desktop browser)")),
   ];
 }
 

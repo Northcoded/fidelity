@@ -279,9 +279,15 @@ function spectrum(canvas) {
         const lit = j < v,
           top = Math.round(hold[i]) - 1 === j;
         c.fillStyle = "rgba(130,245,179," + (lit ? 0.62 + (0.38 * j) / rows : top ? 0.8 : 0.075) + ")";
-        c.shadowColor = "rgba(130,245,179,.7)";
-        c.shadowBlur = lit || top ? h / 13 : 0;
         c.fillRect(i * gx + gx * 0.14, h - (j + 1) * gy + gy * 0.2, gx * 0.72, gy * 0.58);
+      }
+      // One soft peak per column, not a costly shadow for every cell.
+      if (v > 0) {
+        c.shadowColor="rgba(130,245,179,.55)";
+        c.shadowBlur=h/16;
+        c.fillStyle="rgba(153,255,191,.65)";
+        c.fillRect(i*gx+gx*.14,h-v*gy+gy*.2,gx*.72,gy*.58);
+        c.shadowBlur=0;
       }
     }
   };
@@ -292,7 +298,7 @@ export default {
   name: "Heritage",
   height: 1080,
   energy: 0.35,
-  fixed: true, // never drawn at less than the screen has: it is cheap, and the lettering needs it
+  // Resolution can step down on a Pi; only the canvas is scaled, not the surrounding TV interface.
 
   create({ stage, canvas, signal, palette, record }) {
     const k = canvas.height / 1080;
