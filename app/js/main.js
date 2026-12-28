@@ -444,6 +444,7 @@ function show(needle = false) {
 const sets = Object.fromEntries(Object.keys(SETS).map((set) => [set, scenes.filter((s) => setOf(s) === set)]));
 const crews = {
   originals: director(sets.originals),
+  projectm: director(sets.projectm, undefined, undefined, {first:"projectm"}),
   feedback: director(sets.feedback, undefined, undefined,
     { first:"feedback-afterglow", stay:16, least:24, anytime:true }),
   living: director(sets.living, undefined, undefined, { first: "living-build", stay: 40, least: 50, anytime: true }),
@@ -558,6 +559,7 @@ function direct() {
 }
 
 function changeScene(by) {
+  if (here()==="projectm") return live?.run.nextPreset?.(by);
   const list = sets[here()];
   choose(list[(list.indexOf(scenes[wantScene]) + by + list.length) % list.length].id);
 }
@@ -943,7 +945,7 @@ const groups = {
 };
 const menu = makeMenu($("menu"), () => [
   ...(sets.living.length || sets.feedback.length ? [{ name: "Set", value: SETS[here()], change: changeSet }] : []),
-  { name: "Visual", value: scenes[wantScene].name, change: changeScene },
+  ...(here()==="projectm" ? [] : [{ name: "Visual", value: scenes[wantScene].name, change: changeScene }]),
   { name: "GPU lab", value: gpuState, change: toggleGPU },
   ...(live?.run.options?.() || []),
   ...(modest ? [{ name: "Test visuals", value: sweep ? "Stop" : "Run", change: () => startSweep(true) }] : []),
@@ -960,12 +962,12 @@ const menu = makeMenu($("menu"), () => [
     },
   })),
   { name: "Lyrics", value: onOff(wantLyrics), on: wantLyrics, change: toggleLyrics },
-  {
+  ...(here()==="projectm" ? [] : [{
     name: "Change by itself",
     on: directing,
     value: directing && crew().held ? "From the next side" : onOff(directing),
     change: () => saved.set("directing", (directing = !directing)),
-  },
+  }]),
   { name: "Theme", value: wantTheme === "auto" ? `Auto (${theme().name})` : theme().name, change: changeTheme },
   follower
     ? {

@@ -1,3 +1,4 @@
+import projectm from "./projectm.js";
 import feedback, {profiles} from "./feedback.js";
 import turntable from "./turntable.js";
 import amplifier from "./amplifier.js";
@@ -23,7 +24,7 @@ const everywhere = extendVisuals([record, turntable, amplifier, scope, liquidLig
 const heavy = () =>
   Promise.all([import("./heavy/nebula.js"), import("./heavy/swarm.js"), import("./heavy/living/index.js")]);
 
-export const SETS = { originals: "Originals", feedback: "Feedback", living: "Living Cover" };
+export const SETS = { originals: "Originals", feedback: "Feedback", projectm: "projectM", living: "Living Cover" };
 export const setOf = (scene) => scene.set || "originals";
 
 //   depth   can the server say how far away things on a cover are?
@@ -33,7 +34,7 @@ export async function load(strong, depth) {
     const response=await fetch("/api/feedback",{signal:AbortSignal.timeout(1000)});
     if (response.ok) local=profiles(await response.json());
   } catch { /* Optional local pack. */ }
-  const base=[...everywhere,...local];
+  const base=[...everywhere,...local,projectm];
   if (!strong) return base;
   const more = (await heavy()).flatMap((m) => m.default).filter((s) => depth || !s.needs?.depth);
   return [...base, ...more.map((s) => ({ ...s, heavy: true }))];
