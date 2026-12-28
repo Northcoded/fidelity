@@ -30,6 +30,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from box import remote
+from box import projectm
 from box.depth import Depth
 from box.names import Names
 from box.phones import Phones
@@ -169,6 +170,13 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
             if not self.local():
                 return self.reply({"error": "Open Fidelity on localhost"}, status=403)
             path = unquote(urlsplit(self.path).path)
+            if path == "/api/projectm":
+                return self.reply(projectm.presets(state))
+            if path.startswith("/projectm/") and path[10:] in projectm.FILES:
+                try:
+                    return self.reply(*projectm.runtime(state, path[10:]))
+                except (OSError, ValueError):
+                    return self.reply({"error": "projectM unavailable"}, status=503)
             if path in ("/api/feedback", "/api/acid"):
                 # Owner-installed packs only. No upload endpoint or arbitrary filenames.
                 file = state / ("feedback.json" if path == "/api/feedback" else "acid.json")

@@ -208,3 +208,31 @@ Restart the TV service after either install. Each optional file must fit in 512,
 Acid accepts up to 48 extra presets. Back up existing files before replacing them.
 Remove those files and restart to go back to built-ins. Check frame rates during
 music with `~/.local/bin/fidelity status` on the Pi.
+
+### Try projectM
+
+On the TV open **Settings → Visuals → Set → projectM**. Left and right
+outside the menu switch presets. Pick a preset, choose Hold or a rotation
+interval, and adjust Visual sensitivity without changing microphone levels.
+The TV remembers the last manual choice. Select Feedback or Originals to leave.
+
+The first selection needs internet access. Fidelity fetches the pinned
+[Koel projectM WebAssembly wrapper](https://github.com/koel/projectm-wasm)
+1.0.0 from npm, verifies its SHA-256 and caches it in the state directory.
+The wrapper bundles [projectM](https://github.com/projectM-visualizer/projectm)
+4.1.8 under LGPL-2.1. Its license is available at `/projectm/LICENSE`.
+Rendering uses WebGL 2 and the existing listener. Check frame rates with
+`~/.local/bin/fidelity status` during music. Performance varies by preset.
+
+Four original presets are built in. To test your own trusted MilkDrop files,
+copy a small selection to the Pi and restart the TV service.
+
+```sh
+ssh nick@fidelity.local 'mkdir -p ~/.local/share/fidelity/state/projectm'
+scp ./*.milk nick@fidelity.local:.local/share/fidelity/state/projectm/
+ssh nick@fidelity.local 'systemctl --user restart fidelity-tv.service'
+```
+
+The trial loads up to 32 files in filename order, 64 KiB each. External
+textures are unsupported. Presets with custom shaders may render differently
+or fail. Remove the offending file and restart if necessary.
