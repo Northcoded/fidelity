@@ -12,6 +12,7 @@ import { invite } from "./invite.js";
 import { fontsFor, themeFor, THEMES, treat, wear } from "./themes.js";
 
 import { benchmark, sample } from "./benchmark.js";
+import { referenceSync } from "./reference-sync.js";
 import { audioFeatures, visualEnergy } from "./audio-features.js";
 import { sides } from "./sides.js";
 import { cardTimer, pacer, tune } from "./listening.js";
@@ -49,7 +50,7 @@ const depth =
     .then((r) => r.json())
     .then((d) => d.ready)
     .catch(() => false));
-const scenes = await load(!modest, depth);
+const scenes = [...await load(!modest, depth)];
 
 const card = cardTimer(), due = pacer(), skipped = new Set();
 const timing = benchmark(saved, version), vinyl = sides(saved);
@@ -57,7 +58,7 @@ for (const [id, row] of Object.entries(timing.data.rows)) {
   if (row.fps < 19 && id !== "vu" && (row.height <= 360 || scenes.find(s => s.id === id)?.fixed)) skipped.add(id);
 }
 let sweep = null, autoTried = false;
-const options = { "Now playing": ["Automatic", "Periodic", "Always", "Minimal"], "Idle": ["Clock", "Black", "Visual"] };
+const options = { "Now playing": ["Automatic", "Periodic", "Always", "Minimal"], "Idle": ["Clock", "Black", "Visual"], "Reference sync": ["Off", "Named tracks", "Manual"] };
 const settings = Object.fromEntries(Object.entries(options).map(([key, values]) => {
   const old = saved.get(key);
   return [key, values.includes(old) ? old : values[0]];
@@ -394,6 +395,11 @@ function show(needle = false) {
     if (scene.id === "record") throw e;
     // This machine can't do that one. Say so, and don't offer it again.
     console.warn(scene.name, e);
+    if(scene.experimental) {
+      disableGPU("WebGPU error");
+      wantScene=0;
+      return show(needle);
+    }
     tip(`${scene.name}: ${e.message}`, 6000);
     for (const list of [scenes, ...Object.values(sets)])
       list.splice(0, list.length, ...list.filter((s) => s !== scene && !(s.engine && s.engine === scene.engine)));
@@ -445,7 +451,7 @@ function startSweep(manual) {
   if (!live || changing || asking()) return;
   menu.hide();
   autoTried = true;
-  const queue = sets.originals.filter(s => manual || !timing.data.rows[s.id]).map(s => s.id);
+  const queue = sets.originals.filter(s => (manual || !s.experimental) && (manual || !timing.data.rows[s.id])).map(s => s.id);
   if (!queue.length) return timing.done();
   if (manual) {
     timing.reset();
@@ -473,18 +479,23 @@ function endSweep(complete) {
 }
 function measure() {
   if (!modest || document.hidden || changing || menu.open || idle || live.run.busy?.()) return;
-  const measured = live.sample(fps);
-  if (measured == null) return;
-  const {scene, height} = live;
-  timing.record(scene.id, measured, height, input.listener.music);
   const preset = live.run.presetKey?.();
-  if (preset) timing.record(preset, measured, height, input.listener.music);
-  if (measured >= 25 && input.listener.music) skipped.delete(scene.id);
-  if (!sweep && preset && measured < 19 && height <= 360 && !crew().held &&
+  if (preset !== live.samplePreset) {
+    live.samplePreset = preset;
+    live.presetSample = sample();
+  }
+  const presetMeasured = preset ? live.presetSample(fps) : null;
+  if(presetMeasured != null) timing.record(preset,presetMeasured,live.height,input.listener.music);
+  const measured = live.sample(fps);
+  const {scene, height} = live;
+  if (!sweep && preset && presetMeasured != null && presetMeasured < 19 && height <= 360 && directing && !crew().held &&
       live.run.skipSlow?.()) {
     live.sample = sample();
     return;
   }
+  if (measured == null) return;
+  timing.record(scene.id, measured, height, input.listener.music);
+  if (measured >= 25 && input.listener.music) skipped.delete(scene.id);
   if (!sweep) return;
   if (measured < 25 && !scene.fixed && height > 360) {
     saved.set("height." + scene.id, {version, height:tune(height,measured,true)});
@@ -597,8 +608,9 @@ function frame(now) {
       words.set([]);
     }
   }
-  input.audio?.update(now / 1000, dt);
   follower?.tick();
+  const prediction = input.sync?.update(settings["Reference sync"], follower?.song, follower?.position(), now/1000);
+  input.audio?.update(now / 1000, dt, prediction);
   // Without names, the pause between songs is the clue.
   if (listener.gaps !== gaps) {
     gaps = listener.gaps;
@@ -623,7 +635,14 @@ function frame(now) {
     "on",
     Boolean(visible && current() && listener.music && (live.scene.card || (live.run.drop && !pictured()))),
   );
-  live.run.frame(now / 1000, dt, visible);
+  if (live.scene.available && !live.scene.available()) {
+    disableGPU("WebGPU device lost");
+    return;
+  }
+  if(live.scene.experimental) {
+    try {live.run.frame(now / 1000, dt, visible);}
+    catch {disableGPU("WebGPU error");return;}
+  } else live.run.frame(now / 1000, dt, visible);
   if (!window.booted) ((window.booted = true), beat());
 
   frames++;
@@ -650,6 +669,7 @@ function drawDetails() {
     `Sound ${l.db.toFixed(0)} dB, room ${l.floor.toFixed(0)} dB`,
     `${fps.toFixed(0)} fps, ${live.height}p`,
     follower?.state,
+    input.sync && settings["Reference sync"] !== "Off" && "Reference: " + input.sync.status,
     follower?.album && follower.took && `Named in ${follower.took.toFixed(0)} s`,
     version.slice(0, 12),
   ]
@@ -672,6 +692,7 @@ function home() {
   stopScene();
   menu.hide();
   follower = null;
+  input?.sync?.close();
   input?.close();
   input = null;
   drawDetails();
@@ -692,6 +713,7 @@ async function listen({ demo = false, learn = false, mic = saved.get("mic") } = 
   stopScene();
   menu.hide();
   follower = null;
+  input?.sync?.close();
   input?.close();
   input = null;
   screen(demo ? "Starting" : "Waiting for the microphone", demo ? "" : "If the browser asks, choose Allow.");
@@ -751,6 +773,7 @@ function begin() {
   wasMusic = false;
   gaps = input.listener.gaps;
   input.audio = audioFeatures(input.listener);
+  if (!input.demo) input.sync = referenceSync(input.listener);
   startNaming();
   show();
   if (!input.listener.music) tip(input.demo ? "Pretend record. It starts in a moment." : "Drop the needle.", 6000);
@@ -769,6 +792,7 @@ function trouble(e) {
   stopScene();
   menu.hide();
   follower = null;
+  input?.sync?.close();
   input?.close();
   input = null;
   if (/^(Lost|NotFoundError|NotReadableError)$/.test(e.name)) retryMic(12000);
@@ -787,12 +811,53 @@ navigator.mediaDevices?.addEventListener("devicechange", () => {
 // ---------- the remote: a TV's own, a USB one, or a keyboard
 
 const onOff = (v) => (v ? "On" : "Off");
+let gpuState="Off", gpuScene=null, gpuEpoch=0;
+function disableGPU(reason="Off") {
+  gpuEpoch++;
+  const was = gpuScene;
+  gpuState=reason;
+  if (!was) return;
+  const chosen = scenes[wantScene];
+  // Stop the active renderer before releasing its device.
+  if (live?.scene===was || chosen===was) {
+    clearTimeout(changing); changing=null;
+    $("scene").style.opacity=1;
+    wantScene=scenes.findIndex(s=>s.id==="record");
+    if(live)show();
+    saved.set("scene","record");
+  }
+  for(const list of [scenes,sets.originals]) {
+    const i=list.indexOf(was);
+    if(i>=0)list.splice(i,1);
+  }
+  if(chosen!==was && chosen)wantScene=scenes.indexOf(chosen);
+  was.close();
+  gpuScene=null;
+  menu.draw();
+}
+async function toggleGPU() {
+  if(gpuState==="Checking" || gpuScene) return disableGPU();
+  const mine=++gpuEpoch;
+  gpuState="Checking";
+  menu.draw();
+  let scene;
+  try {scene=await (await import("./scenes/webgpu.js")).webgpuScene();}
+  catch {}
+  if(mine!==gpuEpoch){scene?.close();return;}
+  if(!scene){gpuState="Unavailable";tip("WebGPU is unavailable on this device",3500);menu.draw();return;}
+  gpuScene=scene; gpuState="Available";
+  scenes.push(scene); sets.originals.push(scene);
+  tip("Interference is available in Originals",3500);
+  menu.draw();
+}
+
 function toggleLyrics() {
   saved.set("lyrics", (wantLyrics = !wantLyrics));
 }
 const menu = makeMenu($("menu"), () => [
   ...(sets.living.length ? [{ name: "Set", value: SETS[here()], change: changeSet }] : []),
   { name: "Visual", value: scenes[wantScene].name, change: changeScene },
+  { name: "GPU lab", value: gpuState, change: toggleGPU },
   ...(live?.run.options?.() || []),
   ...(modest ? [{ name: "Test visuals", value: sweep ? "Stop" : "Run", change: () => startSweep(true) }] : []),
   ...(named && vinyl.read() ? [{ name: "Side starts here", value: named.side, change: markSide }] : []),
@@ -801,6 +866,10 @@ const menu = makeMenu($("menu"), () => [
       settings[name] = values[(values.indexOf(settings[name]) + by + values.length) % values.length];
       saved.set(name, settings[name]);
       if (name === "Now playing") card.song(performance.now());
+      if (name === "Reference sync") {
+        input?.sync?.close();
+        if (input?.sync && settings[name] !== "Off") tip("Reference: " + settings[name], 2500);
+      }
     },
   })),
   { name: "Lyrics", value: onOff(wantLyrics), on: wantLyrics, change: toggleLyrics },
@@ -960,7 +1029,8 @@ function whatIsOn() {
     music: Boolean(input?.listener.music),
     record: r && { title: r.track || r.album, artist: r.artist, album: r.album, year: r.year, cover: r.cover },
     timings: modest ? timing.data.rows : undefined,
-    diagnostics: live && (idle ? "Idle" : Math.round(fps) + " fps · " + live.height + "p"),
+    diagnostics: live && ((idle ? "Idle" : Math.round(fps) + " fps · " + live.height + "p") +
+      (input.sync && settings["Reference sync"] !== "Off" ? " · " + input.sync.status : "")),
     visual: scenes[wantScene].id,
     visuals: sets[here()].map(({ id, name }) => ({ id, name })),
     rows: live

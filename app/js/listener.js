@@ -1,3 +1,4 @@
+import {EDGES, WIDTH, RATE} from "./reference-core.js";
 // Turns raw microphone samples into what the visuals need: level, bands, onsets,
 // music or quiet, and tempo. Nothing is recorded. No DOM in here, so it runs in tests.
 //
@@ -132,6 +133,24 @@ export function Listener(sr) {
   function follow(r, v, min) {
     return Math.max(v, min, r * Math.pow(0.5, 1 / (hz * 7)));
   }
+  const referenceBins = EDGES.map(bin);
+  const referenceSum = new Float32Array(WIDTH);
+  let referenceCount = 0, referenceSlot = 0;
+  function referenceHop() {
+    if (!L.reference) { referenceCount = 0; referenceSum.fill(0); return; }
+    const slot = Math.floor((L.hops+1)*RATE/hz);
+    for (let b=0;b<WIDTH;b++) {
+      let e=0;
+      for(let i=referenceBins[b];i<referenceBins[b+1];i++) e+=mag[i]*mag[i];
+      referenceSum[b]+=10*Math.log10(e+1e-11);
+    }
+    referenceCount++;
+    if(slot===referenceSlot) return;
+    referenceSlot=slot;
+    const values=Float32Array.from(referenceSum,x=>x/referenceCount);
+    referenceSum.fill(0); referenceCount=0;
+    L.reference({values,at:performance.now()/1000});
+  }
   function hop(x) {
     var e = 0,
       p = 0,
@@ -159,6 +178,7 @@ export function Listener(sr) {
       }
       prev[i] = l;
     }
+    referenceHop();
     fl += fb * 0.8;
     pw += (e - pw) * (1 - Math.exp(-1 / (hz * 0.12)));
     L.db = 10 * Math.log10(pw + 1e-12);
@@ -375,20 +395,32 @@ export function Listener(sr) {
     for (var i = 0; i < n; i++) o[i] = Math.max(0, Math.min(255, 128 + 127 * buf[Math.floor((i * N) / n)] * g));
     return o;
   };
-  var bs = [];
+  // Cache independently by bar count and update normalization only once per FFT hop.
+  const barCache = new Map();
+  let normalizedAt = -1;
   L.bands = function (n) {
+    let row = barCache.get(n);
+    if (!row) {row={at:-1,values:new Float32Array(n)};barCache.set(n,row);}
+    if(row.at===L.hops) return Array.from(row.values);
+    const elapsed = row.at < 0 ? 1 : Math.max(1,(L.hops-row.at)/hz*30);
+    row.at=L.hops;
+    const bs=row.values;
     var top = 1e-5;
     for (var i = b0; i < h1; i++) top = Math.max(top, mag[i] * Math.sqrt(i));
-    rl = follow(rl, top, 5e-4);
+    if(normalizedAt!==L.hops) {
+      const hops=normalizedAt<0?1:L.hops-normalizedAt;
+      rl=Math.max(top,5e-4,rl*Math.pow(.5,hops/(hz*7)));
+      normalizedAt=L.hops;
+    }
     for (var k = 0; k < n; k++) {
       var a = bin(55 * Math.pow(230, k / n)),
         b = Math.max(a, bin(55 * Math.pow(230, (k + 1) / n)) - 1),
         m = 0;
       for (i = a; i <= b; i++) m = Math.max(m, mag[i] * Math.sqrt(i));
       var v = Math.max(0, 1 + (20 * Math.log10(m / rl + 1e-6)) / 38) * L.active;
-      bs[k] = Math.max(v, (bs[k] || 0) * 0.86);
+      bs[k] = Math.max(v, (bs[k] || 0) * Math.pow(.86,elapsed));
     }
-    return bs.slice(0, n);
+    return Array.from(bs);
   };
   return L;
 }

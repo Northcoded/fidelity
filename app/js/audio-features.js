@@ -10,7 +10,7 @@ export function audioFeatures(signal) {
   const silence = {bass:0, mid:0, treble:0, level:0, brightness:0, motion:0,
     onset:0, energy:0, bpm:0, phase:-1, music:false, bands:[], waveform:new Uint8Array(0)};
   return {
-    update(t, dt = 1/30) {
+    update(t, dt = 1/30, prediction = null) {
       // Idempotent for multiple scene consumers within the same animation frame.
       if (t === last) return this.current;
       last = t;
@@ -30,6 +30,7 @@ export function audioFeatures(signal) {
         energy:clamp(signal.energy), bpm:signal.bpm || 0,
         phase:typeof signal.phase === 'function' ? signal.phase() : -1,
         music, bands, waveform:signal.wave(256),
+        prediction: music ? prediction : null,
       };
       return this.current;
     },

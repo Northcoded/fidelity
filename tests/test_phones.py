@@ -43,7 +43,7 @@ class Door(unittest.TestCase):
     def test_only_the_remote_is_here(self):
         self.assertEqual(self.ask("/", key="")[0], 200)
         self.assertEqual(self.ask("/phone/phone.js", key="")[0], 200)
-        for path in ("/js/main.js", "/phone/../js/main.js", "/phone/%2e%2e/js/main.js", "/api/names", "/api/phones", "/api/version", "/phones.json"):
+        for path in ("/js/main.js", "/phone/../js/main.js", "/phone/%2e%2e/js/main.js", "/api/names", "/api/reference?manual=1", "/api/phones", "/api/version", "/phones.json"):
             self.assertIn(self.ask(path)[0], (401, 404), path)
         self.assertEqual(self.ask("/api/identify", {"do": "key"})[0], 401)
 

@@ -75,11 +75,14 @@ export default {
     const colours = palette.list.length > 1 ? palette.list : [palette.second, palette.accent];
     const play = (seconds) =>
       visualizer.loadPreset(palette === HOUSE ? names[at][1] : tinted(names[at][1], colours), seconds);
-    function step(by) {
+    function step(by, manual=false) {
+      const old=at;
       for (let n = 0; n < names.length; n++) {
         at = (at + by + names.length) % names.length;
-        if (playable(at)) return;
+        if (manual || playable(at)) return at!==old;
       }
+      at=old;
+      return false;
     }
     (presets ??= fetch("/vendor/presets.json").then((r) => r.json())).then((all) => {
       if (gone) return;
@@ -96,7 +99,7 @@ export default {
         if (names.length < 2) return false;
         const old = at;
         step(1);
-        if (at === old) return false;
+        if (at === old || !playable(at)) return false;
         play(0);
         next = 0;
         return true;
@@ -110,7 +113,7 @@ export default {
             name: "Preset",
             value: title(name),
             change(by) {
-              step(by);
+              step(by,true);
               play(1);
               next = 0;
             },
@@ -133,8 +136,7 @@ export default {
         if (!names.length) return;
         if (!next) next = t + HOLD;
         if (t > next) {
-          step(1);
-          play(FADE);
+          if(step(1))play(FADE);
           next = t + HOLD;
         }
         const wave = signal.wave(1024);

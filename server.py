@@ -30,6 +30,7 @@ from box import remote
 from box.depth import Depth
 from box.names import Names
 from box.phones import Phones
+from box.reference import read_reference
 
 # Behind a reverse proxy, say which address it has: FIDELITY_NAMES=fidelity.example.com
 OUR_NAMES = {"localhost", "127.0.0.1", *os.environ.get("FIDELITY_NAMES", "").replace(",", " ").lower().split()}
@@ -167,6 +168,10 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
                 return self.attempt(lambda: names.library.lyrics(q.get("artist", ""), q.get("title", ""), q.get("album", ""), int(float(q.get("seconds") or 0))))
             if path == "/api/depth":
                 return self.depth(dict(parse_qsl(urlsplit(self.path).query)).get("cover"))
+            if path == "/api/reference":
+                q = dict(parse_qsl(urlsplit(self.path).query))
+                reference = read_reference(state, q.get("artist", ""), q.get("title", ""), q.get("manual") == "1")
+                return self.reply(reference or {"error": "No local reference"}, status=200 if reference else 404)
             if path == "/api/version":
                 return self.reply({"version": watcher.version})
             if path in ("/", "/index.html"):

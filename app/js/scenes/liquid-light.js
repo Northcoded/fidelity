@@ -40,7 +40,7 @@ export default {
         clock+=dt*Math.min(1.4,pace)*(signal.music?1:.2);
         gl.uniform2f(u.R,canvas.width,canvas.height);
         gl.uniform1f(u.T,clock);
-        gl.uniform1f(u.K,a?.bass??e.kick);
+        gl.uniform1f(u.K,Math.max(a?.bass??e.kick, (a?.prediction?.pulse??0)*.65));
         gl.uniform1f(u.M,a?.mid??e.horn);
         gl.uniform1f(u.H,a?.treble??e.hat);
         gl.uniform1f(u.B,a?.brightness??.5);
