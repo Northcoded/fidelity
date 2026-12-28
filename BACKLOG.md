@@ -29,7 +29,9 @@ TV first, dedicated hardware later. Independent self-hosted application with opt
 - [ ] Automatic song/artist/album identification, confidence thresholds, retries, deduplication, unknown track state, manual corrections.
 - [ ] Track changes and album-side/session grouping; handle pauses, flips and repeat plays.
 - [ ] Authentic album art, release metadata, credits, musicians, producers, recording locations, album history; cache with provenance and rights-aware use.
-- [ ] Listening journal and session history; export/delete data; never store raw microphone recordings.
+- [ ] Local SQLite listening journal and session history; verified listen threshold (half the known track duration or four minutes), deduplicate repeated recognition, count genuine replays, handle pauses and unknown duration, allow corrections and export/delete data. Never store raw microphone recordings.
+- [ ] Native play counts by track, album and artist; collection/edition distinction, rediscovery, time-of-day/genre trends, weekly/monthly/yearly summaries, and per-album visual preferences.
+- [ ] Optional Maloja / ListenBrainz scrobble export and Jellyfin / Navidrome local-library reference matching; keep Fidelity standalone and all outbound data opt-in.
 - [ ] Auto-transition from idle discovery to now playing and back.
 - [ ] Keep provider secrets server-side; configurable sampling cadence and budget.
 
@@ -46,6 +48,8 @@ TV first, dedicated hardware later. Independent self-hosted application with opt
 - [ ] Custom visualizer themes, palette extraction, configurable metadata overlays, visualizer gallery and preview.
 - [ ] Listening statistics, recent records, most-played artists/albums, session summaries.
 - [ ] Settings UI, local persistence, optional remote control from phone, multi-display evaluation.
+- [x] Local daily render-performance history, privacy-filtered exports and low-FPS review flags; bounded retention.
+- [ ] Optional explicitly authorized private diagnostics export and recurring human/agent review; compare same device, version, visual and resolution, then test changes on hardware.
 - [ ] Performance regression tests, accessibility, long-running kiosk stability.
 
 ## P4 — Dedicated appliance

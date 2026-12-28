@@ -49,9 +49,21 @@ The Pi kiosk targets 30 fps. It samples playback after warm-up, remembers reduce
 
 **Test visuals** cycles through the Pi effects and returns to your selection. Press Back to stop. In Clock mode the Pi also tries unmeasured visuals after 25 seconds of quiet on a new release. Music stops this automatic test immediately. A manual run can test during music and resets previous results. The phone’s Visuals tab and `~/.local/bin/fidelity status` show the median of three one-second samples after warm-up. Quiet results are provisional. Playback measurements take priority.
 
+### Daily performance history
+
+Fidelity samples the existing heartbeat at most once every 30 seconds, recording visual ID, release, resolution, FPS, playback/quiet/idle state, and CPU temperature/load when available. It retains 30 local calendar days in a small SQLite database under the state directory. No audio, artist or track names, microphone names, network addresses or credentials are included. Uploading is not enabled.
+
+```bash
+~/.local/bin/fidelity performance
+~/.local/bin/fidelity performance --days 7
+~/.local/bin/fidelity performance --days 7 --json > fidelity-performance.json
+```
+
+Use the JSON export to compare days or share a report manually. Each row groups the same version, visual, resolution, and playback state. Reports show median FPS, 10th-percentile FPS, the percentage of sampled FPS below 25 on the Pi (50 on desktop), and flag groups with at least five samples and 20% or more slow samples. Idle, demo, benchmark, transition, hidden-window and warm-up/no-render samples do not count as slow frames. A sampled reading is not a precise measurement of elapsed listening time, frame-by-frame stutter or uptime; an absent browser produces no samples. Daily review should prioritize repeated slow playback observations before changing auto quality. No changes to visual quality are applied by the logger.
+
 ### Recovery and optional Pi settings
 
-Run `~/.local/bin/fidelity status` to check HDMI detection and recent page activity. Reconnect the TV and select its input. The minute timer checks for a display returning after a disconnect and retries a stalled, previously working kiosk twice. It cannot repair a cable or force an undetected TV online. A lost microphone retries automatically. For empty installed files, repeat the installer above. It checks the release and rebuilds the launcher and service files.
+Run `~/.local/bin/fidelity status` to check HDMI detection and recent page activity. Reconnect the TV and select its input. The minute timer checks for a display returning after a disconnect and retries a stalled, previously working kiosk twice. It cannot repair a cable or force an undetected TV online. A lost microphone retries automatically. If Git reports a locked shallow-fetch cache, the updater tries a fresh separate cache and leaves the old one untouched. Four recovery slots bound disk growth; if exhausted, inspect the retained caches after stopping updates. For empty installed files, repeat the installer above. It checks the release and rebuilds the launcher and service files.
 
 **Boot logo** is optional. On a desktop Pi using Plymouth with the script plugin and splash enabled, run the following after the update. The theme changes the system splash and rebuilds the initramfs. The desktop may still appear briefly before Chromium opens. Keep power connected until the command finishes.
 

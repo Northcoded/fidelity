@@ -107,6 +107,29 @@ class PretendPi(unittest.TestCase):
         self.assertIn("works", self.fidelity("update"))
         self.assertIn("proven", self.fidelity("status"))
 
+    def test_locked_git_cache_is_recovered_without_removing_lock(self):
+        self.page_says(self.first, ok=True)
+        base = self.home / ".local/share/fidelity"
+        lock = base / "repo.git/shallow.lock"
+        lock.write_text("keep this lock")
+        second = self.release()
+        self.assertIn("Git cache is locked", self.fidelity("update"))
+        self.assertEqual(lock.read_text(), "keep this lock")
+        self.assertEqual(self.running(), second)
+        pointer = json.loads((base / "state/repo-cache.json").read_text())
+        self.assertEqual(pointer["name"], "repo-recovery-1.git")
+        self.page_says(second, ok=True)
+        self.assertNotIn("Git cache is locked", self.fidelity("update"))
+        self.assertTrue(lock.exists())
+
+    def test_performance_cli_reads_heartbeat_history(self):
+        self.page_says(self.first, ok=True, fps=26, height=540, scene="acid", music=True,
+                       target_fps=30, song="private song")
+        data = json.loads(self.fidelity("performance", "--json"))
+        self.assertEqual(data["visuals"][0]["scene"], "acid")
+        self.assertEqual(data["visuals"][0]["median_fps"], 26)
+        self.assertNotIn("private song", json.dumps(data))
+
     def test_a_page_that_crashes_is_rolled_back_and_not_tried_again(self):
         self.page_says(self.first, ok=True)
         self.release()
