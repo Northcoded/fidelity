@@ -54,8 +54,16 @@ export function director(
     },
     // Call every frame. Gives the id of a scene to change to, or null.
     //   moment   "up" as the song breaks open, "down" as it falls back, otherwise nothing
-    tick({ current, energy, likes, quiet, busy, moment }) {
+    tick({ current, energy, likes, quiet, busy, moment, event }) {
       const been = now() - since;
+      // Preserve manual choices and the opening sleeve. Let a confident drop
+      // cue Originals too, while faster sets may also follow phrase changes.
+      if (!held && !busy && been >= (current === first ? stay : least)) {
+        if (event === "drop") return pick(current,.95,likes);
+        if (event === "breakdown") return pick(current,.18,likes);
+        if (anytime && event === "phrase") return pick(current,energy,likes);
+      }
+      if (event === "rise" || event === "fall") moment = event === "rise" ? "up" : "down";
       // A chorus is worth changing for, if this one has had a fair turn. So is the quiet after it.
       if (moment && anytime && !held && !busy && been >= (current === first ? stay : least * 0.4))
         return pick(current, moment === "up" ? 0.9 : 0.25, likes);

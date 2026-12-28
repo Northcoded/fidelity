@@ -1,3 +1,4 @@
+import feedback from "./feedback.js";
 import turntable from "./turntable.js";
 import amplifier from "./amplifier.js";
 import scope from "./oscilloscope.js";
@@ -16,13 +17,13 @@ import acid from "./acid.js";
 import heritage from "./heritage.js";
 
 // These run on everything, the Pi included. With a graphics card they may show more detail.
-const everywhere = extendVisuals([record, turntable, amplifier, scope, liquidLight, liquid, ink, dust, prism, ferro, acid, heritage, ...decks], packs);
+const everywhere = extendVisuals([record, turntable, amplifier, scope, liquidLight, liquid, ink, dust, prism, ferro, acid, heritage, ...decks, ...feedback], packs);
 
 // These need a graphics card. A Pi never downloads them.
 const heavy = () =>
   Promise.all([import("./heavy/nebula.js"), import("./heavy/swarm.js"), import("./heavy/living/index.js")]);
 
-export const SETS = { originals: "Originals", living: "Living Cover" };
+export const SETS = { originals: "Originals", feedback: "Feedback", living: "Living Cover" };
 export const setOf = (scene) => scene.set || "originals";
 
 //   depth   can the server say how far away things on a cover are?

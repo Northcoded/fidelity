@@ -34,3 +34,9 @@
 .deck #lyrics .window { top:0; left:100px; text-align:center; transform:scale(.62); transform-origin:50% 0; mask-image:none; height:206px; }
 .deck #lyrics .roll { top:38px; }
 .deck #lyrics .roll > div:not(.now) { opacity:0; }
+
+.turntable { width:1920px; height:1080px; transform-origin:0 0; contain:paint; }
+.turntable .label, .turntable .pickup2 { will-change:transform; }
+.turntable.light .glint { display:none; }
+.turntable.light .platter { background:#242527; }
+.turntable.light .wax { background:repeating-radial-gradient(#121212 0 5px,#242424 6px 7px); }
