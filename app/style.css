@@ -82,7 +82,7 @@ html, body { margin: 0; height: 100%; background: #0b0b09; overflow: hidden; }
 /* Listening-room settings: a stable, two-column panel, sized for a TV remote. */
 #menu { position:absolute; right:48px; top:48px; width:1190px; max-height:984px; box-sizing:border-box;
   border:2px solid #ffffff21; border-radius:18px; background:linear-gradient(115deg,var(--card),#171916 65%); color:#f2efe6;
-  box-shadow:0 24px 70px #0009; display:flex; flex-direction:column; overflow:hidden; }
+  contain:layout paint; transform:translateZ(0); box-shadow:0 10px 24px #0008; display:flex; flex-direction:column; overflow:hidden; }
 .menu-header { display:flex; align-items:baseline; justify-content:space-between; gap:24px;
   padding:34px 36px 28px; border-bottom:1px solid #ffffff1a; }
 .menu-title { font-size:50px; font-weight:650; letter-spacing:-.04em; }

@@ -56,7 +56,7 @@ const depth =
 const scenes = [...await load(!modest, depth)];
 
 const stats = profile(), upgrade = quality();
-let navigatingUntil = 0, lastDraw = 0, menuFrame = false;
+let lastDraw = 0, menuFrame = false;
 const card = cardTimer(), due = pacer(), skipped = new Set();
 const timing = benchmark(saved, version), vinyl = sides(saved);
 for (const [id, row] of Object.entries(timing.data.rows)) {
@@ -471,7 +471,11 @@ function goTo(id, seconds, needle = false) {
   $("scene").style.opacity = 0;
   changing = setTimeout(() => {
     changing = null;
-    if (live) show(needle);
+    if (live) {
+      show(needle);
+      menu.draw();
+      publishStage();
+    }
     $("scene").style.opacity = 1;
   }, seconds * 1000);
 }
@@ -569,7 +573,7 @@ function changeSet(by) {
   if (to === here()) return;
   saved.set("last." + here(), scenes[wantScene].id);
   const last = saved.get("last." + to);
-  goTo((sets[to].find((s) => s.id === last) || sets[to][0]).id, 0.4);
+  goTo((sets[to].find((s) => s.id === last) || sets[to][0]).id, modest ? 0.1 : 0.4);
   saved.set("scene", scenes[wantScene].id);
   tip(SETS[to], 1800);
 }
@@ -686,16 +690,14 @@ function frame(now) {
     disableGPU("WebGPU device lost");
     return;
   }
-  // Keep listening and servicing controls, even when the background is paused.
-  const navigating = modest && (menu.open || invitation.open || now < navigatingUntil);
+  // Keep the normal frame cadence. Exclude overlays from quality decisions.
+  const navigating = menu.open || invitation.open;
   if (navigating !== menuFrame) {
     menuFrame = navigating;
     frames = 0; since = now; lastDraw = 0;
     live.sample = sample(); live.presetSample = sample();
     live.measuredAt = 0;
   }
-  if (navigating && now < navigatingUntil && window.booted) return;
-  if (navigating && lastDraw && now-lastDraw < 150) return;
   if (lastDraw && !navigating && !changing && !document.hidden) stats.frame(now-lastDraw);
   const elapsed = lastDraw ? Math.min(.2,(now-lastDraw)/1000) : dt;
   lastDraw = now;
@@ -707,13 +709,15 @@ function frame(now) {
   }
   if (!window.booted) ((window.booted = true), beat());
 
-  if (navigating) {
-    if (now-since >= 1000) { menu.draw(); drawDetails(); since=now; }
-    return;
-  }
   frames++;
   if (now - since < 1000) return;
   fps = (1000 * frames) / (now - since);
+  if (navigating) {
+    frames=0; since=now;
+    menu.draw();
+    drawDetails();
+    return;
+  }
   live.measuredAt = now;
   live.measuredHeight = live.height;
   [frames, since] = [0, now];
@@ -947,7 +951,7 @@ const menu = makeMenu($("menu"), () => [
   ...(sets.living.length || sets.feedback.length ? [{ name: "Set", value: SETS[here()], change: changeSet }] : []),
   ...(here()==="projectm" ? [] : [{ name: "Visual", value: scenes[wantScene].name, change: changeScene }]),
   { name: "GPU lab", value: gpuState, change: toggleGPU },
-  ...(live?.run.options?.() || []),
+  ...(live?.scene === scenes[wantScene] ? live.run.options?.() || [] : []),
   ...(modest ? [{ name: "Test visuals", value: sweep ? "Stop" : "Run", change: () => startSweep(true) }] : []),
   ...(named && vinyl.read() ? [{ name: "Side starts here", value: named.side, change: markSide }] : []),
   ...Object.entries(options).map(([name, values]) => ({
@@ -1006,7 +1010,6 @@ const menu = makeMenu($("menu"), () => [
 
 function press(key) {
   if (sweep) return endSweep(false);
-  navigatingUntil = performance.now() + 180;
   awakeUntil = performance.now() + 15000;
   if (!$("screen").hidden) {
     const buttons = [...$("screen").querySelectorAll("button")],
@@ -1105,12 +1108,13 @@ events.addEventListener("names", async () => {
   if (naming.ready && !before.ready) follower?.retry();
 });
 // Buttons on the TV's own remote arrive through the server.
-let lastKey = 0;
+let lastKey = -Infinity;
 events.addEventListener("key", (e) => {
   if (e.data === "ok" && performance.now() - lastKey < 400) return; // held down
-  if (e.data === "ok") lastKey = performance.now();
+  lastKey = e.data === "ok" ? performance.now() : -Infinity;
   const received = performance.now();
   press(e.data);
+  if (e.data !== "up" && e.data !== "down") publishStage();
   requestAnimationFrame(()=>stats.remote(performance.now()-received));
 });
 
@@ -1154,17 +1158,21 @@ function whatIsOn() {
   };
 }
 let told = "",
-  toldAt = 0, telling = false;
-setInterval(() => {
-  if (telling) return;
+  toldAt = 0, telling = false, pending = false;
+function publishStage() {
+  if (telling) { pending=true; return; }
   const now = JSON.stringify(whatIsOn());
   if (now === told && performance.now() - toldAt < 10000) return;
   [told, toldAt] = [now, performance.now()];
   telling = true;
   fetch("/api/stage", { method: "POST", body: now, signal: AbortSignal.timeout(4000) })
     .then(reply => { if (!reply.ok) told = ""; })
-    .catch(() => (told = "")).finally(() => { telling = false; });
-}, 250);
+    .catch(() => (told = "")).finally(() => {
+      telling=false;
+      if (pending) { pending=false; publishStage(); }
+    });
+}
+setInterval(publishStage, 500);
 
 const BUTTONS = {
   hello() {
@@ -1175,14 +1183,12 @@ const BUTTONS = {
   key: ({ key }) => Object.values(KEYS).includes(key) && press(key),
   scene({ id }) {
     if (!live || !scenes.some((s) => s.id === id)) return;
-    navigatingUntil = performance.now() + 180;
     awakeUntil = performance.now() + 15000;
     if (sweep) endSweep(false);
     choose(id);
   },
   row({ name, by }) {
     if (sweep && name !== "Test visuals") endSweep(false);
-    navigatingUntil = performance.now() + 180;
     awakeUntil = performance.now() + 15000;
     if (!live || NOT_ON_PHONES.includes(name)) return;
     menu
@@ -1212,6 +1218,7 @@ const BUTTONS = {
 events.addEventListener("phone", (e) => {
   const pressed = JSON.parse(e.data);
   BUTTONS[pressed.do]?.(pressed);
+  publishStage();
 });
 
 async function loadNaming() {

@@ -48,19 +48,39 @@ export function menu(root, rows, {caption=()=>"",onerror=()=>{}}={}) {
   root.setAttribute("role","dialog");
   root.setAttribute("aria-label","Fidelity settings");
   function operate(row,by) {
-    try {Promise.resolve(row.change(by)).then(()=>m.draw(),onerror);}
+    try {
+      const result=row.change(by);
+      if(result?.then) result.then(()=>m.draw(),onerror);
+    }
     catch(e){onerror(e);}
+  }
+  function kind(r) {
+    if(r.value==null)return "action";
+    return typeof r.on==="boolean" && ["On","Off","Yes","No"].includes(r.value) ? "toggle" : "step";
   }
   function draw() {
     const list=rows(), {groups,group,row,inside}=nav.state(list);
     if(!group) return;
     const subtitle=caption();
-    // FPS/status polling must not replace DOM or focus if nothing changed.
-    const key=JSON.stringify([group.name,inside,subtitle,groups.map(g=>[g.name,g.rows.map(({name,value,on})=>[name,value,on])])]);
+    // Only structural changes rebuild the panel. Hidden sections need no updates.
+    const key=JSON.stringify([group.name,inside,groups.map(g=>g.name),group.rows.map(r=>[r.name,kind(r)])]);
     if(key===previous) {
+      const caption=root.querySelector(".menu-caption");
+      if(caption.textContent!==subtitle)caption.textContent=subtitle;
+      const entries=root.querySelector(".menu-entries");
+      group.rows.forEach((r,i)=>{
+        const item=entries.children[i];
+        item.setting=r; // Keep click handlers current even when the label is unchanged.
+        if(r.value==null)return;
+        const value=item.querySelector(".value");
+        if(value.textContent!==String(r.value)) {
+          value.textContent=r.value;
+          item.setAttribute("aria-label",r.name+": "+r.value);
+        }
+        if(kind(r)==="toggle")item.lastElementChild.classList.toggle("enabled",r.on);
+      });
       if(inside && selected!==row?.name) {
         selected=row?.name;
-        const entries=root.querySelector(".menu-entries");
         entries.querySelector(".here")?.classList.remove("here");
         entries.children[group.rows.findIndex(r=>r.name===selected)]?.classList.add("here");
         reveal(entries);
@@ -85,13 +105,14 @@ export function menu(root, rows, {caption=()=>"",onerror=()=>{}}={}) {
       const active=inside&&r.name===row?.name, item=node("button","row"+(active?" here":""));
       item.type="button";item.setAttribute("aria-label",r.value!=null?r.name+": "+r.value:r.name);
       item.append(node("span","menu-name",r.name));
-      if(typeof r.on==="boolean" && (r.value==="On"||r.value==="Off"||r.value==="Yes"||r.value==="No")) {
+      if(kind(r)==="toggle") {
         const toggle=node("span","menu-toggle"+(r.on?" enabled":""));
         toggle.append(node("span","menu-dot")); item.append(node("span","value toggle-value",r.value),toggle);
       } else if(r.value!=null) {
         item.append(node("span","menu-chevron","‹"),node("span","value",r.value),node("span","menu-chevron","›"));
       } else item.append(node("span","menu-chevron","›"));
-      item.onclick=event=>{m.touch();nav.focus(r.name);operate(r,event.target===item.children[1] && event.target.textContent==="‹"?-1:1);if(m.open)draw();};
+      item.setting=r;
+      item.onclick=event=>{m.touch();nav.focus(r.name);operate(item.setting,event.target===item.children[1] && event.target.textContent==="‹"?-1:1);if(m.open)draw();};
       entries.append(item);
     }
     panel.append(entries);body.append(rail,panel);
