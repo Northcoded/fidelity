@@ -6,6 +6,7 @@
   fidelity rollback     go back to the last version that worked
   fidelity restart      restart Fidelity on the TV
   fidelity logs         follow the logs
+  fidelity performance  daily render metrics (--days 7 --json for export)
   fidelity uninstall    remove it (your covers stay)
 
 A new version is unpacked beside the old one and switched to in one step. The page reloads when the
@@ -204,6 +205,43 @@ def unpack(archive, version):
     os.sync()  # commit the payload before pointing current at it
 
 
+def fetch_release():
+    """The git repository is a disposable cache, separate from running releases.
+    If Git reports a shallow lock, leave the old cache intact and try a fresh one.
+    This never deletes a potentially live Git lock or touches the active release.
+    """
+    valid = ["repo.git", *(f"repo-recovery-{n}.git" for n in range(1, 5))]
+    name = load("repo-cache.json").get("name")
+    repo = BASE / name if name in valid else REPO
+
+    def fetch(repo):
+        if not repo.is_dir():
+            run("git", "init", "-q", "--bare", str(repo))
+        git = ["git", "-C", str(repo)]
+        run(*git, "fetch", "-q", "--depth", "1", SOURCE, BRANCH, timeout=120)
+        return git, run(*git, "rev-parse", "FETCH_HEAD")
+
+    try:
+        return fetch(repo)
+    except subprocess.CalledProcessError as problem:
+        if "shallow.lock" not in (problem.stderr or "") or not (repo / "shallow.lock").exists():
+            raise
+        # main() holds Fidelity's global flock. Another process outside that
+        # lock might still be using the cache, so don't modify it at all.
+        # Reuse an unlocked recovery slot after a failed network fetch. Git
+        # still enforces its own locks; never delete one to make a slot usable.
+        replacement = next((BASE / n for n in valid[1:] if BASE / n != repo
+                            and not (BASE / n / "shallow.lock").exists()
+                            and (not (BASE / n).exists() or (BASE / n).is_dir())), None)
+        if replacement is None:
+            say("Git cache recovery slots are full; inspect the retained repo-recovery-* directories.")
+            raise
+        say(f"Git cache is locked; recovering in {replacement.name} (old cache kept).")
+        result = fetch(replacement)
+        save("repo-cache.json", {"name": replacement.name, "previous": repo.name})
+        return result
+
+
 def update(repair=False):
     if (STATE / "preview").exists():
         if time.time() - (STATE / "preview").stat().st_mtime < 12 * 3600:
@@ -212,11 +250,7 @@ def update(repair=False):
     if not repair:
         judge()
         monitor()
-    if not REPO.is_dir():
-        run("git", "init", "-q", "--bare", str(REPO))
-    git = ["git", "-C", str(REPO)]
-    run(*git, "fetch", "-q", "--depth", "1", SOURCE, BRANCH, timeout=120)
-    version = run(*git, "rev-parse", "FETCH_HEAD")
+    git, version = fetch_release()
     state = load("state.json")
     if (version == current() and not repair) or version in state.get("bad", []):
         return
@@ -424,6 +458,11 @@ def main():
         return systemctl("restart", "fidelity-tv.service")
     if command == "status":
         return status()
+    if command == "performance":
+        reporter = CURRENT / "box/performance.py"
+        if not reporter.is_file():
+            return say("Performance reporting is not installed in this release.")
+        os.execv(sys.executable, [sys.executable, str(reporter), "--state", str(STATE), *sys.argv[2:]])
     if command == "tv-start":
         return tv_start()
     changes = {"update": update, "install": install, "rollback": rollback, "preview": preview, "preview-stop": preview_stop, "uninstall": uninstall}

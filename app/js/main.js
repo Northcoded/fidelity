@@ -648,6 +648,8 @@ function frame(now) {
   frames++;
   if (now - since < 1000) return;
   fps = (1000 * frames) / (now - since);
+  live.measuredAt = now;
+  live.measuredHeight = live.height;
   [frames, since] = [0, now];
   measure();
   if (!sweep) keepSmooth();
@@ -963,6 +965,10 @@ function beat() {
     idle,
     timings: modest ? timing.data.rows : undefined,
     fps: idle ? 0 : Math.round(fps),
+    target_fps: modest ? 30 : 60,
+    render_sample: Boolean(live && live.measuredAt && performance.now() - live.measuredAt < 2000 &&
+      live.measuredHeight === live.height && !idle && !sweep && !changing && !document.hidden &&
+      !menu.open && !input?.demo && !live.run.busy?.()),
     scene: live?.scene.id,
     height: live?.height,
     mic: input?.name,

@@ -20,6 +20,7 @@ import json
 import mimetypes
 import os
 import re
+import sqlite3
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,6 +32,7 @@ from box.depth import Depth
 from box.names import Names
 from box.phones import Phones
 from box.reference import read_reference
+from box.performance import PerformanceLog
 
 # Behind a reverse proxy, say which address it has: FIDELITY_NAMES=fidelity.example.com
 OUR_NAMES = {"localhost", "127.0.0.1", *os.environ.get("FIDELITY_NAMES", "").replace(",", " ").lower().split()}
@@ -129,6 +131,8 @@ def picture(app, covers, state, path):
 
 
 def make_handler(app, covers, state, watcher, names, tv, phones, depth):
+    performance = PerformanceLog(state)
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -255,6 +259,11 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
             fresh = state / f"heartbeat.{threading.get_ident()}"
             fresh.write_text(json.dumps({**report, "time": time.time(), "remote": tv.get("state"), "remote_used": tv.get("pressed")}))
             os.replace(fresh, state / "heartbeat.json")
+            try:
+                performance.record(report)
+            except (OSError, sqlite3.Error) as problem:
+                # A full disk or a busy report reader must never stop heartbeats.
+                print("Performance log unavailable:", type(problem).__name__, flush=True)
             self.reply({"ok": True})
 
         def events(self):
