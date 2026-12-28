@@ -1,4 +1,4 @@
-import feedback from "./feedback.js";
+import feedback, {profiles} from "./feedback.js";
 import turntable from "./turntable.js";
 import amplifier from "./amplifier.js";
 import scope from "./oscilloscope.js";
@@ -28,7 +28,13 @@ export const setOf = (scene) => scene.set || "originals";
 
 //   depth   can the server say how far away things on a cover are?
 export async function load(strong, depth) {
-  if (!strong) return everywhere;
+  let local=[];
+  try {
+    const response=await fetch("/api/feedback",{signal:AbortSignal.timeout(1000)});
+    if (response.ok) local=profiles(await response.json());
+  } catch { /* Optional local pack. */ }
+  const base=[...everywhere,...local];
+  if (!strong) return base;
   const more = (await heavy()).flatMap((m) => m.default).filter((s) => depth || !s.needs?.depth);
-  return [...everywhere, ...more.map((s) => ({ ...s, heavy: true }))];
+  return [...base, ...more.map((s) => ({ ...s, heavy: true }))];
 }

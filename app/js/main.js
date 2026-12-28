@@ -92,7 +92,7 @@ let records = [];
 let live = null; // the running scene: { scene, run, canvas, height }
 let wantScene = Math.max(
   0,
-  scenes.findIndex((s) => s.id === (params.get("scene") || saved.get("scene"))),
+  scenes.findIndex((s) => s.id === (params.get("scene") || saved.get("scene") || (params.has("pi") && "feedback-afterglow"))),
 );
 let wantRecord = saved.get("record"); // a cover's address, "none", or null when never chosen
 let details = saved.get("details") ?? false;
@@ -227,7 +227,7 @@ function dress() {
   $("stage").style.setProperty("--card", colours.panel);
   if (!r) return;
   const [picture, title, artist, year] = ["img", ".title", ".artist", ".year"].map((q) => $("card").querySelector(q));
-  if (r.cover) picture.src = r.cover;
+  if (r.cover && picture.getAttribute("src") !== r.cover) picture.src = r.cover;
   picture.style.visibility = r.image ? "visible" : "hidden";
   title.textContent = r.track || r.album;
   artist.textContent = r.artist;

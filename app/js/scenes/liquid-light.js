@@ -1,7 +1,7 @@
 // One lightweight WebGL pass: analogue oil-projection colours, no feedback textures
 // or expensive multi-pass simulation. All movement comes from the shared audio state.
 import {fullscreenShader} from "../gl.js";
-import {stops} from "../palette.js";
+import {stops,HOUSE} from "../palette.js";
 const FRAGMENT=`
 precision mediump float;
 uniform vec2 R;
@@ -35,6 +35,11 @@ export default {
     gl.uniform3fv(u.P,stops(palette));
     let clock=0;
     return {
+      artwork(album) {
+        palette=album?.palette || HOUSE;
+        const next=stops(palette.list.length > 1 ? palette : {list:[palette.accent,palette.second]});
+        gl.uniform3fv(u.P, next);
+      },
       frame(t,dt){
         const e=signal.env(0),a=audio?.current;
         clock+=dt*Math.min(1.4,pace)*(signal.music?1:.2);

@@ -21,13 +21,13 @@ in vec2 uv;
 out vec4 colour;
 uniform sampler2D history, sleeve, wave;
 uniform vec3 ink, gold;
-uniform float t, dt, zoom, turn, decay, kick, drive, glow, art;
+uniform float scale, t, dt, zoom, turn, decay, kick, drive, glow, art;
 uniform int mode;
 mat2 rotate(float a) {
   float c=cos(a), s=sin(a);
   return mat2(c,s,-s,c);
 }
-float trace(float x) { return texture(wave,vec2(fract(x),.5)).r-.5; }
+float trace(float x) { return scale*(texture(wave,vec2(fract(x),.5)).r-.5); }
 float line(float d) { return .003/(.003+abs(d)); }
 void main() {
   vec2 aspect=vec2(1.77778,1.);
@@ -85,18 +85,29 @@ function create({canvas, audio, record, palette}, shape) {
   const program=gpu.program(shader), u=program.u;
   const sleeve=gpu.texture(), wave=gpu.texture();
   let front, back, hasCover, colours, target=shape, pulse=0;
-  let [, , zoom, turn, decay]=looks[shape];
-  function artwork(album) {
-    colours=album?.palette || HOUSE;
+  const settings = s => typeof s === "number" ? looks[s] : s;
+  const mode = s => typeof s === "number" ? s : s[0];
+  let [, , zoom, turn, decay, scale=1]=settings(shape);
+  let ink, gold, cover;
+  function upload() {
+    const album=cover;
+
     hasCover=false;
     gpu.bind(1,sleeve);
-    if (album?.image) {
+    if (mode(target)===7 && album?.image) {
       try {
         gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,album.image);
         hasCover=true;
       } catch { /* A blocked cover can still supply palette colours. */ }
     }
     if (!hasCover) gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  }
+  function artwork(album) {
+    colours=album?.palette || HOUSE;
+    ink ??= [...colours.accent];
+    gold ??= [...colours.second];
+    cover=album;
+    if (mode(target)===7 || hasCover===undefined) upload();
   }
   artwork(record || {palette});
   gpu.bind(2,wave);
@@ -116,24 +127,31 @@ function create({canvas, audio, record, palette}, shape) {
   }
   return {
     artwork, dispose:gpu.dispose,
-    become(next) { target=next; },
+    become(next) { target=next; if (mode(next)===7) upload(); },
     frame(t,dt) {
       if (front?.h!==canvas.height || front.w!==canvas.width) resize();
       const f=audio.current, mix=1-Math.exp(-dt*3);
-      zoom+=(looks[target][2]-zoom)*mix;
-      turn+=(looks[target][3]-turn)*mix;
-      decay+=(looks[target][4]-decay)*mix;
+      const look=settings(target);
+      zoom+=(look[2]-zoom)*mix;
+      turn+=(look[3]-turn)*mix;
+      decay+=(look[4]-decay)*mix;
+      scale+=((look[5] ?? 1)-scale)*mix;
+      for (let i=0;i<3;i++) {
+        ink[i]+=(colours.accent[i]-ink[i])*mix;
+        gold[i]+=(colours.second[i]-gold[i])*mix;
+      }
       pulse=f.structure?.event==="drop" ? .55 : pulse*Math.exp(-4*dt);
       gpu.bind(0,front.texture);
       gpu.bind(2,wave);
       if (f.waveform.length===256)
         gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,256,1,gl.RED,gl.UNSIGNED_BYTE,f.waveform);
-      gl.uniform1i(u.mode,target);
-      gl.uniform3fv(u.ink,colours.accent);
-      gl.uniform3fv(u.gold,colours.second);
+      gl.uniform1i(u.mode,mode(target));
+      gl.uniform3fv(u.ink,ink);
+      gl.uniform3fv(u.gold,gold);
       gl.uniform1f(u.art,hasCover?1:0);
       gl.uniform1f(u.t,t);
       gl.uniform1f(u.dt,Math.min(.1,dt));
+      gl.uniform1f(u.scale,scale);
       gl.uniform1f(u.zoom,zoom);
       gl.uniform1f(u.turn,turn);
       gl.uniform1f(u.decay,decay);
@@ -148,8 +166,27 @@ function create({canvas, audio, record, palette}, shape) {
   };
 }
 
-export default looks.map(([name,energy],shape)=>({
+const builtin = looks.map(([name,energy],shape)=>({
   id:"feedback-"+name.toLowerCase().replaceAll(" ","-"), name, energy, shape,
   set:"feedback", engine:"feedback", height:720, resizes:true, card:true,
   create: options=>create(options,shape),
 }));
+
+export default builtin;
+
+export function profiles(rows) {
+  const seen=new Set(), scenes=[];
+  for (const p of Array.isArray(rows) ? rows.slice(0,32) : []) {
+    if (!p || typeof p.id!=="string" || !/^[a-f0-9]{16}$/.test(p.id) || seen.has(p.id) ||
+        typeof p.name!=="string" || !p.name.trim() || p.name.length>64 ||
+        !Number.isInteger(p.mode) || !builtin[p.mode] ||
+        ![p.zoom,p.turn,p.decay,p.scale].every(Number.isFinite) ||
+        Math.abs(p.zoom)>.8 || Math.abs(p.turn)>1 || p.decay<.6 || p.decay>6 ||
+        p.scale<.25 || p.scale>2) continue;
+    seen.add(p.id);
+    const shape=[p.mode,null,p.zoom,p.turn,p.decay,p.scale];
+    scenes.push({...builtin[p.mode], id:"milk-"+p.id, name:p.name, shape,
+      create:options=>create(options,shape)});
+  }
+  return scenes;
+}

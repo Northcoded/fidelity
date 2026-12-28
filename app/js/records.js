@@ -14,7 +14,9 @@ export function prepare(record) {
   if (!record) return Promise.resolve(null);
   return (record.ready ??= new Promise((resolve) => {
     const image = new Image();
-    image.onload = () => {
+    image.decoding = "async";
+    image.onload = async () => {
+      try { await image.decode(); } catch { /* Already loaded, allow drawing. */ }
       record.image = image;
       record.palette = fromImage(image);
       resolve(record);

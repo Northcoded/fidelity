@@ -172,3 +172,39 @@ Fidelity includes [Butterchurn](https://github.com/jberg/butterchurn) (MIT), [QR
   <a href="https://github.com/northcoded?tab=repositories">Explore more northcoded projects</a>
 </p>
 
+
+### Private MilkDrop packs
+
+A Pi with no saved scene starts in Feedback. Your existing scene choice takes priority.
+Acid still runs Butterchurn. New artwork changes its tint at the next preset switch.
+
+On a development computer, run these commands from the repo root.
+
+```sh
+python3 tools/import_presets.py pack.zip private --candidates 48
+scp private/feedback.json nick@fidelity.local:.local/share/fidelity/state/
+```
+
+The catalog records each source path, the suggested route and any static approximation.
+Feedback uses wave mode, scale, zoom, rotation and decay. It keeps Fidelity's artwork
+colours and omits equations, custom geometry, textures and shaders. The starter file
+contains up to 16 distinct settings. You can select up to 32 profiles from the catalog.
+The shader route needs manual review. The Acid shortlist favours small shader-free
+files, including ones that also work as Feedback approximations.
+
+Optional offline conversion requires Node and a trusted archive. **Treat Acid JSON
+as executable code.** Review the output before installing it. Keep private packs
+outside the repository. Conversion alone does not verify rendering or speed.
+
+```sh
+npm install --prefix private --ignore-scripts milkdrop-preset-converter@0.1.2
+NODE_PATH="$PWD/private/node_modules" node tools/convert.cjs <private/candidates.jsonl >private/acid.json
+# After review
+scp private/acid.json nick@fidelity.local:.local/share/fidelity/state/
+ssh nick@fidelity.local 'systemctl --user restart fidelity-tv.service'
+```
+
+Restart the TV service after either install. Each optional file must fit in 512,000 bytes.
+Acid accepts up to 48 extra presets. Back up existing files before replacing them.
+Remove those files and restart to go back to built-ins. Check frame rates during
+music with `~/.local/bin/fidelity status` on the Pi.

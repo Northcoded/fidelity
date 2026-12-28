@@ -70,3 +70,12 @@ test("capture queue is bounded and gaps remain visible after a stall",async t=>{
   capture.process([[new Float32Array(1024)]]);
   assert.equal(seen.at(-1),11);
 });
+
+test("local Feedback profiles are bounded and cannot replace a builtin",async()=>{
+  const {profiles}=await import("../app/js/scenes/feedback.js");
+  const p={id:"abcd0123456789ef",name:"Wave",mode:1,zoom:.1,turn:0,decay:2,scale:1};
+  const rows=profiles([null,{...p,mode:10},{...p,zoom:NaN},{...p,scale:200},p,p]);
+  assert.equal(rows.length,1);
+  assert.equal(validateVisual(rows[0]).id,"milk-"+p.id);
+  assert.equal(rows[0].engine,"feedback");
+});

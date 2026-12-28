@@ -15,6 +15,7 @@ const title = (key) =>
 // The cover's colours, as the last thing the preset's own shader does: keep the light and shade, change the hue.
 // It is the browser's "color" blend, without the browser having to blend the whole screen again.
 export function tinted(preset, colours) {
+  if (!preset.comp?.includes("}")) return preset;
   const vec = (c) => `vec3(${c.map((v) => Math.min(1, v).toFixed(4)).join(",")})`;
   const steps = colours.length - 1;
   const mixes = colours
@@ -70,9 +71,9 @@ export default {
       blocked = key => !rich && slowPreset(timing?.data.rows["acid:" + key]),
       select = (start,by) => presetIndex(names,start,by,blocked,saved.get("favourites.only") ? favourites() : []);
     let failure = null;
-    const colours = palette.list.length > 1 ? palette.list : [palette.second, palette.accent];
+    const colours = () => palette.list.length > 1 ? palette.list : [palette.second, palette.accent];
     const play = (seconds) =>
-      visualizer.loadPreset(palette === HOUSE ? names[at][1] : tinted(names[at][1], colours), seconds);
+      visualizer.loadPreset(palette === HOUSE ? names[at][1] : tinted(names[at][1], colours()), seconds);
     function step(by, manual=false) {
       const start = (at + by + names.length) % names.length;
       const choice = manual ? start : select(start,by);
@@ -82,6 +83,18 @@ export default {
     }
     (presets ??= fetch("/vendor/presets.json", {signal:AbortSignal.timeout(10000)})
       .then(r => { if (!r.ok) throw Error("Preset library unavailable"); return r.json(); })
+      .then(async builtin => {
+        try {
+          const local=await (await fetch("/api/acid",{signal:AbortSignal.timeout(1000)})).json();
+          if (Array.isArray(local)) {
+            const extra=local.slice(0,48).filter(row=>Array.isArray(row) &&
+              typeof row[0]==="string" && row[1]?.baseVals && Array.isArray(row[1].waves) &&
+              Array.isArray(row[1].shapes));
+            return {...Object.fromEntries(extra), ...builtin};
+          }
+        } catch { /* Optional owner-installed presets. */ }
+        return builtin;
+      })
       .catch(error => {presets=null;throw error;})).then(all => {
       if (gone) return;
       names = Object.entries(all);
@@ -91,6 +104,8 @@ export default {
       next=0;
     }).catch(error=>{if(!gone){failure=error;names=[];}});
     return {
+      // Apply tint at the next scheduled switch, avoiding a shader rebuild here.
+      artwork(album) { palette=album?.palette || HOUSE; },
       presetKey: () => names[at] ? "acid:" + names[at][0] : null,
       // Called only if this preset is consistently slow at the 360p floor.
       skipSlow() {

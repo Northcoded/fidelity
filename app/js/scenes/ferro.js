@@ -1,7 +1,7 @@
 // Ferro: a ball of black liquid metal, pulled into spikes by the music as a magnet would. It only shows colour by
 // what it reflects, and what it reflects is the cover's palette.
 import { modern } from "../gl.js";
-import { stops } from "../palette.js";
+import { stops, HOUSE } from "../palette.js";
 
 // The surface, used by both shaders: how far it stands out in direction d. H is the sound of the last seconds.
 const SURFACE = `
@@ -135,6 +135,11 @@ export default {
       tune = 0,
       lamp = 0;
     return {
+      artwork(album) {
+        palette=album?.palette || HOUSE;
+        const next=stops(palette.list.length > 1 ? palette : {list:[palette.accent,palette.second]});
+        metal.use(); gl.uniform3fv(metal.u.P, next);
+      },
       frame(t, dt) {
         const e = signal.env(0);
         bass = ease(bass, e.kick, dt, e.kick > bass ? 0.04 : 0.25);
