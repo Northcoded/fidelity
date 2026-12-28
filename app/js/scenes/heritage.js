@@ -298,7 +298,7 @@ export default {
   name: "Heritage",
   height: 1080,
   energy: 0.35,
-  fixed: true, // never drawn at less than the screen has: it is cheap, and the lettering needs it
+  // Resolution can step down on a Pi; only the canvas is scaled, not the surrounding TV interface.
 
   create({ stage, canvas, signal, palette, record }) {
     const k = canvas.height / 1080;
