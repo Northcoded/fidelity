@@ -34,11 +34,11 @@ def tidy(name):
 
 def plain(name):
     """For comparing: no case, accents, brackets, punctuation or guests."""
-    name = unicodedata.normalize("NFKD", tidy(name)).encode("ascii", "ignore").decode().lower().replace("&", " and ")
+    name = "".join(c for c in unicodedata.normalize("NFKD", tidy(name)) if not unicodedata.combining(c)).lower().replace("&", " and ")
     bare = re.sub(r"[\(\[].*?[\)\]]", " ", name)
     name = bare if bare.strip() else name
     name = re.sub(r"\b(feat|ft|featuring)\b.*", " ", name)
-    return re.sub(r"^the ", "", " ".join(re.sub(r"[^a-z0-9 ]", "", name.replace("-", " ")).split()))
+    return re.sub(r"^the ", "", " ".join("".join(c for c in name.replace("-", " ") if c.isalnum() or c.isspace()).split()))
 
 
 def same_artist(a, b):
@@ -54,21 +54,38 @@ def has(album, song):
 
 
 def read_answer(answer):
-    """The parts of Shazam's answer that matter, or None."""
-    track = (answer or {}).get("track")
-    if not track or not track.get("title"):
+    """Usable provider match, or None. Presence of track metadata alone is not a match."""
+    if not isinstance(answer, dict):
         return None
-    facts = {m.get("title"): m.get("text") for s in track.get("sections") or [] for m in s.get("metadata") or []}
-    match, images = (answer.get("matches") or [{}])[0], track.get("images") or {}
+    track, matches = answer.get("track"), answer.get("matches")
+    if not isinstance(track, dict) or not isinstance(matches, list) or not matches or not isinstance(matches[0], dict):
+        return None
+    title, artist = track.get("title"), track.get("subtitle")
+    if not isinstance(title, str) or not title.strip() or not isinstance(artist, str) or not artist.strip():
+        return None
+    def objects(value):
+        return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+    def string(value):
+        return value if isinstance(value, str) else ""
+    facts = {m.get("title"): string(m.get("text")) for section in objects(track.get("sections"))
+             for m in objects(section.get("metadata")) if isinstance(m.get("title"), str)}
+    match, images = matches[0], track.get("images") or {}
+    images = images if isinstance(images, dict) else {}
+    genres = track.get("genres")
+    genres = genres if isinstance(genres, dict) else {}
+    offset = match.get("offset")
+    offset = offset if type(offset) in (int, float) and 0 <= offset <= 86400 else None
     return {
-        "title": tidy(track["title"]),
-        "artist": track.get("subtitle", ""),
+        "title": tidy(title) or title.strip(),
+        "recording_title": title.strip(),
+        "artist": artist.strip(),
+        "provider_id": str(track.get("key") or ""),
         "album": facts.get("Album") or "",
         "year": (facts.get("Released") or "")[:4],
-        "genre": (track.get("genres") or {}).get("primary") or "",
-        "offset": match.get("offset"),
+        "genre": string(genres.get("primary")),
+        "offset": offset,
         "album_id": str(track.get("albumadamid") or ""),
-        "picture": images.get("coverarthq") or images.get("coverart") or "",
+        "picture": string(images.get("coverarthq")) or string(images.get("coverart")),
     }
 
 

@@ -7,6 +7,7 @@
   fidelity restart      restart Fidelity on the TV
   fidelity logs         follow the logs
   fidelity performance  daily render metrics (--days 7 --json for export)
+  fidelity plays        local listening counts (--days 30 --json for export)
   fidelity uninstall    remove it (your covers stay)
 
 A new version is unpacked beside the old one and switched to in one step. The page reloads when the
@@ -458,10 +459,10 @@ def main():
         return systemctl("restart", "fidelity-tv.service")
     if command == "status":
         return status()
-    if command == "performance":
-        reporter = CURRENT / "box/performance.py"
+    if command in ("performance", "plays"):
+        reporter = CURRENT / ("box/performance.py" if command == "performance" else "box/plays.py")
         if not reporter.is_file():
-            return say("Performance reporting is not installed in this release.")
+            return say("Reporting is not installed in this release.")
         os.execv(sys.executable, [sys.executable, str(reporter), "--state", str(STATE), *sys.argv[2:]])
     if command == "tv-start":
         return tv_start()

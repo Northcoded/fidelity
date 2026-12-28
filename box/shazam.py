@@ -18,8 +18,11 @@ async def main():
         try:
             clip = base64.b64decode(json.loads(line)["wav"])
             reply = {"answer": await asyncio.wait_for(shazam.recognize(clip), 20)}
+        except asyncio.TimeoutError:
+            reply = {"error": "Recognition provider timed out", "kind": "timeout"}
         except Exception as problem:
-            reply = {"error": f"{type(problem).__name__}: {problem}"}
+            # Error messages may include request URLs. Never retain or expose them.
+            reply = {"error": "Recognition provider error: " + type(problem).__name__, "kind": "provider"}
         print(json.dumps(reply), flush=True)
 
 

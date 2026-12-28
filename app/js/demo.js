@@ -78,18 +78,19 @@ export function demoNames(listener, records) {
     was = false;
   const now = () => performance.now() / 1000;
   return {
-    async identify() {
+    async identify(seconds) {
       if (listener.music && !was) began = now() - 8;
       was = listener.music;
       setTimeout(() => (was = listener.music), 9000);
       const t = now() - began,
         n = Math.floor(t / 20) % 3;
       return {
-        at: now() - 5,
+        at: now() - seconds,
+        duration: seconds,
         song: {
           title: ["First Song", "Second Song", "Third Song"][n],
           artist: sleeve.artist,
-          offset: Math.max(0, (t % 20) - 5),
+          offset: Math.max(0, (t % 20) - seconds),
         },
       };
     },
