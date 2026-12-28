@@ -57,7 +57,7 @@ The Pi kiosk targets 30 fps. It samples playback after warm-up, remembers reduce
 
 Choose **Visuals → Set → Feedback** on the TV. Left and Right move through Afterglow, Gravity, Kaleidoscope, Event Horizon, Phosphor, Plasma, Stardust, Echo, Magnetic and Bloom. These scenes share WebGL 2 feedback buffers. They use the current sleeve colours when available. Echo also draws the cover itself. With no artwork, the waveform and house palette take over.
 
-The director estimates four-beat bars, four-bar phrases, builds, breakdowns and drops locally. These are musical cues and can be wrong, especially for irregular rhythms. A manual selection stays in place until the next side. On Pi the background slows while navigating. After sustained smooth playback, Fidelity tries a higher resolution within the visual's limit. Slow playback delays another increase for 90 seconds.
+The director estimates four-beat bars, four-bar phrases, builds, breakdowns and drops locally. These are musical cues and can be wrong, especially for irregular rhythms. A manual selection stays in place until the next side. The Pi keeps its 30 fps target while navigating. Menu frames are excluded from automatic quality decisions. After sustained smooth playback, Fidelity tries a higher resolution within the visual's limit. Slow playback delays another increase for 90 seconds.
 
 ### Diagnosing the TV over SSH
 
