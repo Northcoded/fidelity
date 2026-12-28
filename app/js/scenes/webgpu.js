@@ -30,7 +30,7 @@ export async function webgpuScene(gpu = globalThis.navigator?.gpu) {
   let device, timedOut = false, timer;
   const probe = async () => {
     const adapter = await gpu.requestAdapter({powerPreference:"low-power"});
-    if (!adapter || adapter.info?.isFallbackAdapter || timedOut) return null;
+    if (!adapter || (adapter.info?.isFallbackAdapter || adapter.isFallbackAdapter) || timedOut) return null;
     device=await adapter.requestDevice();
     if(timedOut) {device.destroy();return null;}
     const format=gpu.getPreferredCanvasFormat();

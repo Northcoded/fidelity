@@ -4,12 +4,12 @@ import {parseReference, acceptMatch, referencePulse, WINDOW, WIDTH, RATE} from "
 // Never saves live descriptors or sends them to a server.
 export function referenceSync(listener, {clock=()=>performance.now()/1000}={}) {
   let key="", ref=null, worker=null, controller=null, match=null, busy=false;
-  let history=[], last=0, retry=0, status="Off", token=0;
+  let history=[], last=0, retry=0, status="Off", token=0, misses=0;
   function reset() {
     token++; controller?.abort(); controller=null;
     worker?.terminate(); worker=null;
     listener.reference=null;
-    ref=null; match=null; history=[]; busy=false; last=0;
+    ref=null; match=null; history=[]; busy=false; last=0; misses=0;
   }
   function load(mode, song) {
     const mine=++token;
@@ -29,6 +29,7 @@ export function referenceSync(listener, {clock=()=>performance.now()/1000}={}) {
         if(token!==mine) return;
         busy=false;
         match=clock()-at<3 ? acceptMatch(match,result,at) : null;
+        misses=match ? 0 : misses+1;
         status=match?.locked ? "Locked" : "Aligning";
       };
       worker.onerror=()=>{
@@ -66,12 +67,12 @@ export function referenceSync(listener, {clock=()=>performance.now()/1000}={}) {
         reset(); retry=now+5; status="Matcher timed out";
         return null;
       }
-      if(ref && worker && history.length===WINDOW && !busy && now-last>=2) {
+      if(ref && worker && history.length===WINDOW && !busy && now-last>=2 && now-history.at(-1).at<.3) {
         last=now;busy=true;
         const live=Float32Array.from(history.flatMap(row=>Array.from(row.values)));
         const at=history.at(-1).at;
         const hint=match?match.position+(at-match.at)*match.speed:
-          Number.isFinite(position)?position-(now-at):null;
+          Number.isFinite(position) && misses<2 ? position-(now-at):null;
         worker.postMessage({live,at,hint},[live.buffer]);
       }
       if(!match?.locked || now-match.at>3.5 || now-(history.at(-1)?.at??-Infinity)>.3) {
