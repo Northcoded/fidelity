@@ -23,6 +23,7 @@ import os, re, signal, subprocess, sys
 from pathlib import Path
 home = Path(os.environ["HOME"]); pid = home / "web.pid"; args = [a for a in sys.argv[1:] if not a.startswith("-")]
 if args[0] == "is-active": sys.exit(0 if (home / "tv-on").exists() else 3)
+if args[0] == "restart" and "fidelity-tv.service" in args: (home / "tv-started").touch()
 if args[0] == "try-restart": (home / "tv-restarted").touch()
 if args[0] == "restart" and "fidelity-web.service" in args:
     unit = home / ".config/systemd/user/fidelity-web.service"
@@ -94,6 +95,29 @@ class PretendPi(unittest.TestCase):
     def page_says(self, version, **report):
         body = json.dumps({"version": version, **report}).encode()
         urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/heartbeat", data=body, timeout=5).read()
+
+    def test_restart_and_desktop_start_fetch_before_launch(self):
+        for command in ("restart", "tv-start"):
+            self.page_says(self.running(), ok=True, music=True)
+            version = self.release()
+            output = self.fidelity(command)
+            self.assertIn("Starting Fidelity " + version[:8], output)
+            self.assertNotIn("when the music stops", output)
+            self.assertEqual(self.running(), version)
+            self.assertTrue((self.home / "tv-started").exists())
+            (self.home / "tv-started").unlink()
+
+    def test_offline_restart_still_starts_installed_version(self):
+        self.env["FIDELITY_SOURCE"] = str(self.home / "offline")
+        self.assertIn("Using the installed release", self.fidelity("restart"))
+        self.assertEqual(self.running(), self.first)
+        self.assertTrue((self.home / "tv-started").exists())
+
+    def test_restart_rejects_broken_payload_and_keeps_tv(self):
+        self.release(app__js__main_dot_js="")
+        self.assertIn("is empty", self.fidelity("restart"))
+        self.assertEqual(self.running(), self.first)
+        self.assertTrue((self.home / "tv-started").exists())
 
     def test_a_good_release_is_kept(self):
         self.assertEqual(self.running(), self.first)

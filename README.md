@@ -23,7 +23,9 @@ It starts with the Pi and keeps itself up to date. Covers are found for you. To 
 | Left, Right | Change the visual |
 | Up, Down, OK | Open the menu: album, lyrics, details and more |
 | Blue or subtitle button, or L on a keyboard | Lyrics on or off |
-| Back | Close the menu |
+| Back | Return to sections, then close the menu |
+
+Settings are grouped into **Visuals**, **Now playing**, **Listening** and **System**. Use Up or Down to choose a section and OK to enter it. Use Left or Right to change a setting. Menu closes the panel immediately. The panel closes after 30 seconds without input.
 
 **Themes** give each kind of music its own lettering, pace and choice of visuals: jazz, soul, rock, electronic, hip-hop and acoustic. Fidelity picks one from the record, or you can choose in the menu. The colours always come from the cover.
 
@@ -45,6 +47,8 @@ Living Cover and a few other visuals need a real graphics card, so a Pi doesn't 
 
 **Idle** switches to a dim clock and the last available cover after 90 seconds of silence. Choose Black to blank the picture or Visual to keep rendering. Listening continues. Music or remote input wakes the screen.
 
+Acid skips individual presets measured below 19 fps during music at 360p, including when you select Acid yourself. These exclusions survive updates. **System → Test visuals** clears them so presets can be measured again. The Pi switches presets without rendering two at once. If a visual fails, Fidelity tries Turntable, then VU meters.
+
 The Pi kiosk targets 30 fps. It samples playback after warm-up, remembers reduced resolution per effect for the current release, and keeps menu text sharp. If an automatic effect remains below 19 fps at the minimum resolution, VU meters take over. You can still choose effects manually. The phone's Visuals tab shows frame rate and rendering height. Use Details on the TV for a closer look.
 
 **Test visuals** cycles through the Pi effects and returns to your selection. Press Back to stop. In Clock mode the Pi also tries unmeasured visuals after 25 seconds of quiet on a new release. Music stops this automatic test immediately. A manual run can test during music and resets previous results. The phone’s Visuals tab and `~/.local/bin/fidelity status` show the median of three one-second samples after warm-up. Quiet results are provisional. Playback measurements take priority.
@@ -62,6 +66,8 @@ Fidelity samples the existing heartbeat at most once every 30 seconds, recording
 Use the JSON export to compare days or share a report manually. Each row groups the same version, visual, resolution, and playback state. Reports show median FPS, 10th-percentile FPS, the percentage of sampled FPS below 25 on the Pi (50 on desktop), and flag groups with at least five samples and 20% or more slow samples. Idle, demo, benchmark, transition, hidden-window and warm-up/no-render samples do not count as slow frames. A sampled reading is not a precise measurement of elapsed listening time, frame-by-frame stutter or uptime; an absent browser produces no samples. Daily review should prioritize repeated slow playback observations before changing auto quality. No changes to visual quality are applied by the logger.
 
 ### Recovery and optional Pi settings
+
+**Restart and update** with `~/.local/bin/fidelity restart`. This checks for a release and starts it immediately, even during a record. Desktop autostart does the same after a Pi reboot. Each startup fetch has an eight-second timeout. If the network is unavailable, the installed version starts and the timer retries later. Background updates still wait for the music to stop.
 
 Run `~/.local/bin/fidelity status` to check HDMI detection and recent page activity. Reconnect the TV and select its input. The minute timer checks for a display returning after a disconnect and retries a stalled, previously working kiosk twice. It cannot repair a cable or force an undetected TV online. A lost microphone retries automatically. If Git reports a locked shallow-fetch cache, the updater tries a fresh separate cache and leaves the old one untouched. Four recovery slots bound disk growth; if exhausted, inspect the retained caches after stopping updates. For empty installed files, repeat the installer above. It checks the release and rebuilds the launcher and service files.
 

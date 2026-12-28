@@ -4,7 +4,7 @@
   fidelity status       what is running, and how well
   fidelity update       check for a new version now
   fidelity rollback     go back to the last version that worked
-  fidelity restart      restart Fidelity on the TV
+  fidelity restart      check for updates and restart Fidelity on the TV
   fidelity logs         follow the logs
   fidelity performance  daily render metrics (--days 7 --json for export)
   fidelity plays        local listening counts (--days 30 --json for export)
@@ -206,7 +206,7 @@ def unpack(archive, version):
     os.sync()  # commit the payload before pointing current at it
 
 
-def fetch_release():
+def fetch_release(timeout=120):
     """The git repository is a disposable cache, separate from running releases.
     If Git reports a shallow lock, leave the old cache intact and try a fresh one.
     This never deletes a potentially live Git lock or touches the active release.
@@ -219,7 +219,7 @@ def fetch_release():
         if not repo.is_dir():
             run("git", "init", "-q", "--bare", str(repo))
         git = ["git", "-C", str(repo)]
-        run(*git, "fetch", "-q", "--depth", "1", SOURCE, BRANCH, timeout=120)
+        run(*git, "fetch", "-q", "--depth", "1", SOURCE, BRANCH, timeout=timeout)
         return git, run(*git, "rev-parse", "FETCH_HEAD")
 
     try:
@@ -243,15 +243,21 @@ def fetch_release():
         return result
 
 
-def update(repair=False):
+def update(repair=False, restarting=False):
     if (STATE / "preview").exists():
         if time.time() - (STATE / "preview").stat().st_mtime < 12 * 3600:
             return say("Showing someone's work in progress. Updates wait until ./dev tv is stopped.")
         return preview_stop()
     if not repair:
-        judge()
-        monitor()
-    git, version = fetch_release()
+        if not restarting:
+            judge()
+            monitor()
+        elif load("heartbeat.json").get("version") == current():
+            # A missing report at boot doesn't mean the TV failed to start.
+            page = load("heartbeat.json")
+            if page.get("time", 0) >= load("state.json").get("activated", 0) and page.get("version"):
+                judge()
+    git, version = fetch_release(timeout=8 if restarting else 120)
     state = load("state.json")
     if (version == current() and not repair) or version in state.get("bad", []):
         return
@@ -261,8 +267,9 @@ def update(repair=False):
     except (RuntimeError, SyntaxError, tarfile.TarError) as problem:
         save("state.json", {**state, "bad": [*state.get("bad", [])[-19:], version], "why": str(problem)})
         return say(f"Skipped {version[:8]}: {problem}")
-    activate(version, restart=repair)
-    say(f"Now on {version[:8]}. The TV changes over when the music stops.")
+    activate(version, restart=repair or restarting)
+    say(f"Installed {version[:8]}." if restarting else
+        f"Now on {version[:8]}. The TV changes over when the music stops.")
     if not server_answers(version):
         go_back(f"{version[:8]} doesn't start.")
 
@@ -382,10 +389,34 @@ def install():
     say(f"Fidelity {current()[:8]} is running.")
 
 
+def restart():
+    """Run under the updater lock. Never make a network connection a prerequisite for playback."""
+    before = current()
+    try:
+        update(restarting=True)
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError) as error:
+        if not current():
+            raise
+        say(f"Update check failed ({type(error).__name__}). Using the installed release.")
+    version = current()
+    if not version:
+        sys.exit("No installed release. Run the installer.")
+    # Activation already restarted the server if a new release was installed.
+    if version == before:
+        systemctl("restart", "fidelity-web.service").check_returncode()
+    if not server_answers(version):
+        if go_back(f"{version[:8]} doesn't start."):
+            version = current()
+        else:
+            sys.exit("Fidelity server unavailable. See: fidelity logs")
+    systemctl("restart", "fidelity-tv.service").check_returncode()
+    say(f"Starting Fidelity {version[:8]} on the TV.")
+
+
 def tv_start():
     """Run by the desktop when it starts: hand its display to the service."""
     systemctl("import-environment", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP")
-    systemctl("restart", "fidelity-tv.service")
+    restart()
 
 
 def tv():
@@ -412,17 +443,21 @@ def status():
     if seen > 60:
         active = systemctl("is-active", "--quiet", "fidelity-tv.service").returncode == 0
         return say("TV        browser running, no recent page report" if active else "TV        kiosk stopped")
+    if page.get("version") and page["version"] != version:
+        say(f"TV build  {page['version'][:8]} (installed {version[:8]})")
     if page.get("idle"):
         say("Display   idle")
     say(f"TV        {page.get('fps')} fps, {page.get('scene')} at {page.get('height')}p")
     say(f"Listening {page.get('mic') or 'no microphone'}: {'music' if page.get('music') else 'quiet'}, sound {page.get('sound')} dB, room {page.get('room')} dB, {page.get('bpm') or 'no'} BPM")
-    if page.get("song") or page.get("names"):
+    if page.get("recognition_error"):
+        say(f"Naming    {page['recognition_error']}")
+    elif page.get("song") or page.get("names"):
         say(f"Playing   {page.get('song') or page.get('names')}")
     used = page.get("remote_used")
     say(f"Remote    {page.get('remote')}{f', last used {int((time.time() - used) / 60)} min ago' if used else ', no buttons heard yet' if page.get('remote') == 'connected' else ''}")
     for name, row in (page.get("timings") or {}).items():
         say(f"  {name:12} {row['fps']:2} fps at {row['height']}p" + (" (slow)" if row["fps"] < 25 else "") + ("" if row["playing"] else " (quiet)"))
-    if page.get("waiting"):
+    if page.get("waiting") and page.get("waiting") != page.get("version"):
         say(f"Next      {page['waiting'][:8]}, when the music stops")
 
 
@@ -454,9 +489,6 @@ def main():
         return tv()
     if command == "logs":
         os.execvp("journalctl", ["journalctl", "--user", "-f", "-n", "50", "-u", "fidelity-web", "-u", "fidelity-update", "-u", "fidelity-tv"])
-    if command == "restart":
-        systemctl("restart", "fidelity-web.service")
-        return systemctl("restart", "fidelity-tv.service")
     if command == "status":
         return status()
     if command in ("performance", "plays"):
@@ -464,9 +496,7 @@ def main():
         if not reporter.is_file():
             return say("Reporting is not installed in this release.")
         os.execv(sys.executable, [sys.executable, str(reporter), "--state", str(STATE), *sys.argv[2:]])
-    if command == "tv-start":
-        return tv_start()
-    changes = {"update": update, "install": install, "rollback": rollback, "preview": preview, "preview-stop": preview_stop, "uninstall": uninstall}
+    changes = {"restart": restart, "tv-start": tv_start, "update": update, "install": install, "rollback": rollback, "preview": preview, "preview-stop": preview_stop, "uninstall": uninstall}
     if command not in changes:
         return say(__doc__)
     BASE.mkdir(parents=True, exist_ok=True)
