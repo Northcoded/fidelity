@@ -1,3 +1,4 @@
+import {workerCapable,workerRenderer,mainRenderer} from "../projectm-transport.js";
 // Original, shader-free MilkDrop presets for the Pi. Keep the same WASM instance
 // across preset changes, album reveals and adaptive resolution changes.
 function milk(mode, zoom, rotation, warp, rgb) {
@@ -30,18 +31,6 @@ const defaults = [
   ["Violet Rail", milk(7,.986,.018,.25,[.78,.28,1])],
   ["Sea Glass", milk(5,1.03,.045,.45,[.21,1,.63])],
 ];
-
-let script;
-function runtime() {
-  if (window.KoelProjectM) return Promise.resolve();
-  return script ??= new Promise((resolve,reject)=>{
-    const tag=document.createElement("script");
-    tag.src="/projectm/koel_projectm.js";
-    tag.onload=resolve;
-    tag.onerror=()=>{ script=null; tag.remove(); reject(Error("Could not load projectM")); };
-    document.head.append(tag);
-  });
-}
 
 export function settings(saved) {
   const rotation=["Hold",10,20,30,60], gains=[.5,1,1.5,2];
@@ -98,16 +87,28 @@ export async function presetIdentity(text) {
 
 export default {
   id:"projectm", name:"projectM", set:"projectm", energy:.7, height:540, resizes:true, card:true,
-  create({canvas,signal,saved,kiosk=false}) {
+  create({canvas,signal,saved,kiosk=false,refresh=()=>{},workerPreferred=true}) {
     const controls=settings(saved), {state}=controls;
     const session=kiosk ? crypto.randomUUID() : null;
-    let bank=defaults, index=0, loadedIndex=-1, mod, ptr, load, failure, gone=false, ready=false;
+    let bank=defaults, index=0, loadedIndex=-1, renderer, failure, gone=false, ready=false;
     let width=canvas.width, height=canvas.height, started=null;
     let groups, group, name="", loading=false, request, generation=0, failed=0;
-    let timer, lastLoad=-Infinity, token=null, frames=0, loads=0, faulted=false, loadFailed=false, fallback=false;
+    let timer, lastLoad=-Infinity, token=null, frames=0, loads=0, faulted=false, gpuFailure=false, fallback=false;
+    let transitioning=false, resizing=false, requestedSize=null, metrics=null, key=null, switchStarted=0, firstFrameMs=null;
+    let retryMain=false, mode="main", priority=false, resetTiming=false, lastFrameRequest=-Infinity;
+    const preferred=()=>saved.get("projectm.renderer") || (workerPreferred?"worker":"main");
     const send=(action,extra={})=>recovery({session,action,...extra});
-    const heap=()=>Math.round((mod?.HEAPF32.buffer.byteLength || 0)/1048576);
+    const heap=()=>renderer?.heap()||0;
     const position=()=>index-group.start+1;
+    function diagnostic(){return {preset:name,key,index:loadedIndex,requested:index,
+      loading:loading||transitioning||resizing,loads,heap_mb:heap(),engine:mode,height,
+      profile:metrics,switch_ms:firstFrameMs,priority};}
+    function saveProfile(){
+      if(kiosk&&key&&metrics&&!priority)fetch("/api/projectm/profile",{
+        method:"POST",body:JSON.stringify({...diagnostic(),loading:false}),
+        signal:AbortSignal.timeout(3000),keepalive:true,
+      }).catch(()=>{});
+    }
 
     function retry(by) {
       if (fallback) {
@@ -124,7 +125,7 @@ export default {
       index=choice;
       started=null;
       loading=true;
-      const current=++generation;
+      const current=++generation, requestedAt=performance.now();
       request?.abort();
       request=null;
       clearTimeout(timer);
@@ -148,37 +149,45 @@ export default {
           return;
         }
         if (!valid()) return;
-        const key=kiosk ? await presetIdentity(entry[1]) : null;
+        const identity=kiosk ? await presetIdentity(entry[1]) : null;
         // A previous scene may still be clearing its flight recorder.
         await serialized(async()=>{
           if (!valid()) return;
-          const next=kiosk ? crypto.randomUUID() : null;
-          if (kiosk) {
-            const result=await send("prepare",{token:next,entry:{
-              key,name:entry[0],group:wantedGroup,index:choice,height,heap_mb:heap(),
-            }});
-            if (result.safe) throw Error("projectM cooling down after repeated GPU failures");
-            if (result.blocked) { if (valid()) retry(by); return; }
-            if (!result.ok) throw Error("Preset not acknowledged");
-            if (!valid()) {
-              await send("cancel",{token:next});
-              return;
+          const wait=SWITCH_SPACING_MS-(performance.now()-lastLoad);
+          if(wait>0)await new Promise(resolve=>setTimeout(resolve,wait));
+          if(!valid())return;
+          transitioning=true;
+          try {
+            // The previous frame must finish before the flight recorder changes
+            // its active token. A cancelled request never enters the renderer.
+            await renderer.drain();
+            if(!valid())return;
+            saveProfile();
+            const next=kiosk ? crypto.randomUUID() : null;
+            if (kiosk) {
+              const result=await send("prepare",{token:next,entry:{
+                key:identity,name:entry[0],group:wantedGroup,index:choice,height,heap_mb:heap(),
+              }});
+              if (result.safe) throw Error("projectM cooling down after repeated GPU failures");
+              if (result.blocked) { if (valid()) retry(by); return; }
+              if (!result.ok) throw Error("Preset not acknowledged");
+              if (!valid()) {
+                await send("cancel",{token:next});
+                return;
+              }
             }
-          }
-          // Persist incoming cursor only after a frame is actually rendered.
-          // If a shader hangs here, the recorder already knows both presets.
-          token=next;
-          frames=0;
-          try { load(entry[1]); }
-          catch (error) { loadFailed=true; fault(error); throw error; }
-          lastLoad=performance.now();
-          loads++;
-          name=entry[0];
-          loadedIndex=choice;
-          failed=0;
-          fallback=false;
-          loading=false;
-          started=null;
+            token=next;
+            frames=0; metrics=null; firstFrameMs=null; switchStarted=requestedAt;
+            try { await renderer.load(entry[1]); }
+            catch (error) { if(!gone){gpuFailure=true;fault(error);} throw error; }
+            if(gone)return;
+            lastLoad=performance.now();
+            loads++;
+            name=entry[0];key=identity;
+            loadedIndex=choice;
+            if(valid()){failed=0;fallback=false;loading=false;}
+            started=null;
+          } finally { transitioning=false; }
         });
       }
       timer=setTimeout(()=>apply().catch(error=>{
@@ -205,7 +214,7 @@ export default {
       }
       const [extra,pack]=await Promise.all([
         fetch("/api/projectm").then(r=>r.json()).catch(()=>[]),
-        fetch("/api/projectm/pack").then(r=>r.json()).catch(()=>({})), runtime(),
+        fetch("/api/projectm/pack").then(r=>r.json()).catch(()=>({})),
       ]);
       if (gone) return;
       if (Array.isArray(extra)) bank=defaults.concat(extra);
@@ -215,14 +224,19 @@ export default {
       const previous=saved.get("projectm.preset");
       index=Number.isInteger(cursor?.index) && cursor.index>=group.start && cursor.index<group.start+group.count
         ? cursor.index : group.start || Math.max(0,bank.findIndex(([title])=>title===previous));
-      const instance=await window.KoelProjectM({canvas, locateFile:name=>"/projectm/"+name});
-      if (gone) return;
-      mod=instance;
-      const init=mod.cwrap("koel_projectm_init","number",["string","number","number"]);
-      if (init("#"+canvas.id,width,height)!==0) throw Error("projectM requires WebGL 2");
-      ptr=mod._malloc(512*4);
-      if (!ptr) throw Error("projectM PCM allocation failed");
-      load=mod.cwrap("koel_projectm_load_preset",null,["string"]);
+      mode=preferred()==="worker" && workerCapable(canvas) ? "worker":"main";
+      try {
+        renderer=mode==="worker"?workerRenderer(canvas,{onFault:error=>{
+          if(!gone){gpuFailure=ready;failure=error;if(ready)fault(error);}
+        }}):mainRenderer(canvas);
+        await renderer.init();
+      } catch(error) {
+        // The canvas was transferred and cannot be reclaimed. Rebuild the
+        // scene on a fresh canvas, once, using the compatibility renderer.
+        if(mode==="worker"&&!gone){retryMain=true;saved.set("projectm.renderer","main");}
+        throw error;
+      }
+      if(gone){renderer.dispose();return;}
       select(index);
       ready=true;
     }
@@ -235,7 +249,7 @@ export default {
       return true;
     }
     function fault(error) {
-      if (faulted || (error===failure && !loadFailed)) return;
+      if (faulted || (error===failure && !gpuFailure)) return;
       faulted=true;
       if (kiosk && token) {
         const last=token;
@@ -243,11 +257,20 @@ export default {
       }
     }
     return {
-      nextPreset, artwork(){}, busy:()=>!ready || loading,
+      nextPreset, artwork(){}, busy:()=>!ready || loading || transitioning || resizing || !!requestedSize,
       fault,
-      diagnostics:()=>({preset:name,index:loadedIndex,requested:index,loading,loads,heap_mb:heap()}),
+      retryMain:()=>retryMain,
+      renderFps:()=>metrics?.fps ?? (mode==="worker" ? 0 : undefined),
+      priority(on){if(priority!==on){priority=on;metrics=null;resetTiming=true;}},
+      resume(){metrics=null;resetTiming=true;},
+      resize(w,h){requestedSize=[w,h];},
+      diagnostics:diagnostic,
       presetKey:()=>ready && !loading && name ? "projectm:"+loadedIndex+":"+name.slice(0,60) : null,
       options:()=>[
+        {name:"Render engine",value:mode==="worker"?"Dedicated worker":"Main thread",change(){
+          if(!workerCapable(canvas))return;
+          saved.set("projectm.renderer",mode==="worker"?"main":"worker");refresh();
+        }},
         {name:"Cycle through",value:ready ? group.name+" ("+group.count+")" : "Loading…",change:cycleGroup},
         {name:"Change every",value:state.rotation==="Hold"?"Hold":state.rotation===60?"1 min":state.rotation+" s",
           change(by){controls.rotate(by);started=null;}},
@@ -257,42 +280,50 @@ export default {
       frame(t,dt) {
         if (failure) throw failure;
         if (!ready) return;
-        if (width!==canvas.width || height!==canvas.height) {
-          width=canvas.width; height=canvas.height;
-          mod._koel_projectm_resize(width,height);
+        if(mode==="main" && !requestedSize && (width!==canvas.width || height!==canvas.height))
+          requestedSize=[canvas.width,canvas.height];
+        if(requestedSize&&!resizing&&!transitioning){
+          const [w,h]=requestedSize;requestedSize=null;resizing=true;
+          serialized(async()=>{
+            if(gone)return;
+            await renderer.drain();
+            if(gone)return;
+            saveProfile();
+            await renderer.resize(w,h);width=w;height=h;metrics=null;
+          }).catch(error=>{if(!gone){gpuFailure=true;failure=error;}}).finally(()=>{resizing=false;});
         }
-        if (!loading) {
+        if (!loading&&!transitioning&&!resizing) {
           started??=t;
           if (state.rotation!=="Hold" && t-started>=state.rotation) nextPreset(1);
         }
-        if (!name) return;
-        const wave=signal.wave(512), samples=mod.HEAPF32, offset=ptr>>>2;
-        for(let i=0;i<512;i++) samples[offset+i]=Math.max(-1,Math.min(1,(wave[i]-128)*state.gain/128));
-        mod._koel_projectm_add_pcm(ptr,512);
-        mod._koel_projectm_render();
-        if (++frames===1) {
-          label.remove();
-          if (loadedIndex===index && !loading) saved.set("projectm.cursor",{group:group.name,index:loadedIndex});
-        }
-        if (frames===12 && kiosk) {
-          const last=token;
-          serialized(()=>send("ready",{token:last})).catch(()=>{});
-        }
+        if (!name||transitioning||resizing) return;
+        // During navigation, offer the browser compositor and menu the budget.
+        const now=performance.now();
+        if(priority&&now-lastFrameRequest<65)return;
+        const wave=signal.wave(512);
+        if(renderer.frame(wave,state.gain,report=>{
+          if(gone)return;
+          if(report)metrics=report;
+          if(++frames===1) {
+            firstFrameMs=Math.round(performance.now()-switchStarted);
+            label.remove();
+            if (loadedIndex===index && !loading) saved.set("projectm.cursor",{group:group.name,index:loadedIndex});
+          }
+          if(frames===12&&kiosk) {
+            const last=token;
+            serialized(()=>send("ready",{token:last})).catch(()=>{});
+          }
+        },resetTiming)){lastFrameRequest=now;resetTiming=false;}
       },
       dispose() {
+        saveProfile();
         gone=true;
         clearTimeout(timer);
         request?.abort();
         label.remove();
         // Preserve the suspect on a fault. A normal scene change is not a crash.
         if (kiosk && (!faulted || !token)) serialized(()=>send("clear")).catch(()=>{});
-        // A lost context is already invalid; do not send more GL work into it.
-        if (!faulted) {
-          if (ptr) mod._free(ptr);
-          mod?._koel_projectm_destroy();
-        }
-        ptr=0;
-        mod=null;
+        renderer?.dispose(faulted);
       },
     };
   },

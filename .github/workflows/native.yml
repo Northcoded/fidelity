@@ -1,0 +1,46 @@
+name: Native projectM prototype
+on:
+  pull_request:
+    paths:
+      - pi/projectm_native.cpp
+      - box/projectm_bench.py
+      - tests/fixtures/projectm-test.milk
+      - .github/workflows/native.yml
+  push:
+    branches: [main]
+    paths:
+      - pi/projectm_native.cpp
+      - box/projectm_bench.py
+      - tests/fixtures/projectm-test.milk
+      - .github/workflows/native.yml
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        gles: ['OFF', 'ON']
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libsdl2-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev xvfb xauth
+          git clone --depth 1 --branch v4.1.8 --recurse-submodules https://github.com/projectM-visualizer/projectm.git "$RUNNER_TEMP/projectm"
+          cmake -S "$RUNNER_TEMP/projectm" -B "$RUNNER_TEMP/projectm-build" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/projectm-install" -DCMAKE_INSTALL_LIBDIR=lib \
+            -DENABLE_SYSTEM_PROJECTM_EVAL=OFF -DENABLE_SYSTEM_GLM=OFF -DENABLE_PLAYLIST=OFF \
+            -DENABLE_SDL_UI=OFF -DBUILD_TESTING=OFF -DENABLE_INSTALL=ON -DENABLE_GLES=${{ matrix.gles }}
+          cmake --build "$RUNNER_TEMP/projectm-build" -j2
+          cmake --install "$RUNNER_TEMP/projectm-build"
+      - name: Run an original preset using Mesa
+        run: |
+          export PKG_CONFIG_PATH="$RUNNER_TEMP/projectm-install/lib/pkgconfig"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/projectm-install/lib"
+          g++ -std=c++17 -O2 -Wall -Wextra pi/projectm_native.cpp -o "$RUNNER_TEMP/projectm-native" $(pkg-config --cflags --libs projectM-4 sdl2)
+          profile=()
+          if [ "${{ matrix.gles }}" = ON ]; then profile=(gles); fi
+          LIBGL_ALWAYS_SOFTWARE=1 SDL_VIDEODRIVER=x11 xvfb-run -a "$RUNNER_TEMP/projectm-native" tests/fixtures/projectm-test.milk 360 3 30 "${profile[@]}" > "$RUNNER_TEMP/native-result"
+          tail -1 "$RUNNER_TEMP/native-result" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["engine"]=="native" and r["width"]==640 and r["height"]==360 and r["frames"]>0 and r["fps"]>0 and r["library"]=="4.1.8"; print(r)'

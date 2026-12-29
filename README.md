@@ -271,6 +271,90 @@ No OS settings are changed by Fidelity's recovery mechanism. A kernel-level
 GPU fault may still need a reboot; watchdog recovery is not a driver fix.
 
 
+**Responsive controls and renderer isolation.** On supported Chromium versions,
+projectM uses a dedicated OffscreenCanvas worker by default. Preset compilation,
+WASM state and visual frame submission run off the UI thread. The existing
+listener sends a single 512-sample waveform at a time, not an accumulating
+queue. TV and phone controls stay on the main thread. While a menu is open,
+visual rendering is capped at approximately 15 fps (the interface keeps its
+own refresh cadence); normal quality resumes when the menu closes. Choose
+**Settings → Visuals → Render engine → Main thread** for compatibility. If
+the worker cannot initialize, Fidelity automatically switches to that mode.
+This isolates CPU work, not the shared physical GPU: a V3D driver hang can
+still affect both renderers.
+
+**Per-preset profiler.** The TV records rolling frame intervals, CPU submission
+time, optional GPU elapsed time, preset switching latency, and WASM heap size.
+The local SQLite history retains up to 512 preset/renderer/resolution
+combinations, excluding menu and idle measurements. GPU queries run
+asynchronously and are discarded on disjoint events; unavailable GPU timing
+is shown as unavailable, rather than guessed from CPU time. Heap growth is
+not a measurement of GPU VRAM. Remote-to-next-animation-frame latency is a
+UI scheduling proxy, not end-to-end input-to-photon latency.
+
+```sh
+~/.local/bin/fidelity gpu
+~/.local/bin/fidelity gpu --sort gpu_p95
+~/.local/bin/fidelity gpu --sort switch_ms
+~/.local/bin/fidelity gpu --json
+```
+
+**Optional native projectM experiment.** A separate SDL2/libprojectM 4
+benchmark compares native OpenGL against Fidelity's normal and dedicated-worker
+WebAssembly renderers using the same ZIP preset, 512 silent mono samples per
+rendered frame, resolution, frame cap, and two-second warmup. This is a
+synthetic rendering comparison, not a full music, microphone, or TV UI
+benchmark; shader behavior and graphics drivers can differ. No native
+renderer is installed or activated by automatic updates. Start with a
+known-safe preset; the benchmark refuses quarantined presets and stops on
+the first failed run. A driver failure can still require a reboot.
+
+On the Pi, keep the desktop and Fidelity server running. Stop the TV kiosk
+before each test to avoid competing GPU workloads, then start it afterward:
+
+```sh
+systemctl --user stop fidelity-tv
+~/.local/bin/fidelity projectm-bench --engine worker --index 0 --height 540 --seconds 15
+~/.local/bin/fidelity projectm-bench --engine main --index 0 --height 540 --seconds 15
+systemctl --user start fidelity-tv
+```
+
+The index is zero-based in the server's ZIP-only catalog. Use the same
+index/height/fps for all runs (30 fps by default, or `--fps 60` for a higher
+cap). Results include FPS, frame p95, CPU/GPU timing when supported, time to
+first frame and renderer name. The last run is saved at
+`~/.local/share/fidelity/state/projectm-bench-last.json`.
+
+For native comparisons, install SDL2 development dependencies and build
+[libprojectM v4.1.8](https://github.com/projectM-visualizer/projectm/tree/v4.1.8)
+into a separate local prefix. For Pi 4, try the OpenGL ES 3 build first if
+desktop OpenGL 3.3 is unavailable. These are optional development tools,
+not requirements for the normal kiosk:
+
+```sh
+sudo apt install build-essential cmake pkg-config libsdl2-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev git
+git clone --depth 1 --branch v4.1.8 --recurse-submodules https://github.com/projectM-visualizer/projectm.git ~/projectm-benchmark-src
+cmake -S ~/projectm-benchmark-src -B ~/projectm-benchmark-build \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/.local/projectm-bench" \
+  -DCMAKE_INSTALL_LIBDIR=lib -DENABLE_SYSTEM_PROJECTM_EVAL=OFF \
+  -DENABLE_SYSTEM_GLM=OFF -DENABLE_PLAYLIST=OFF -DENABLE_SDL_UI=OFF \
+  -DBUILD_TESTING=OFF -DENABLE_INSTALL=ON -DENABLE_GLES=ON
+cmake --build ~/projectm-benchmark-build -j2
+cmake --install ~/projectm-benchmark-build
+export PKG_CONFIG_PATH="$HOME/.local/projectm-bench/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+export LD_LIBRARY_PATH="$HOME/.local/projectm-bench/lib:${LD_LIBRARY_PATH:-}"
+systemctl --user stop fidelity-tv
+~/.local/bin/fidelity projectm-bench --engine all --gles --index 0 --height 540 --seconds 15
+systemctl --user start fidelity-tv
+```
+
+For a desktop GL build, use `-DENABLE_GLES=OFF` and omit `--gles`.
+The native GLES prototype does not yet report GPU elapsed-time queries.
+The CLI can also use an already-built native runner via `--native-binary`.
+The benchmark does not change system configuration or install the renderer
+as a service.
+
+
 Four original presets are built in. To test your own trusted MilkDrop files,
 copy a small selection to the Pi and restart the TV service.
 
