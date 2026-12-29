@@ -146,6 +146,40 @@ class PretendPi(unittest.TestCase):
         self.assertNotIn("Git cache is locked", self.fidelity("update"))
         self.assertTrue(lock.exists())
 
+    def test_proven_release_reconciles_units_from_older_updater(self):
+        self.page_says(self.first, ok=True)
+        self.fidelity("update")
+        units = self.home / ".config/systemd/user"
+        (units / "fidelity-watchdog.timer").unlink()
+        tv = units / "fidelity-tv.service"
+        tv.write_text("[Service]\nRestart=always\n")
+        self.fidelity("update")
+        self.assertIn("tv-exit", tv.read_text())
+        self.assertTrue((units / "fidelity-watchdog.timer").is_file())
+
+    def test_projectm_recovery_api_and_service_exit(self):
+        base = f"http://127.0.0.1:{self.port}"
+        message = {"action": "prepare", "session": "test", "token": "incoming",
+                   "entry": {"key": "f" * 64, "name": "Synthetic", "group": "Local",
+                             "index": 0, "height": 540, "heap_mb": 16}}
+        def prepare():
+            return json.load(urllib.request.urlopen(base + "/api/projectm/recovery",
+                                                    data=json.dumps(message).encode(), timeout=5))
+        self.assertTrue(prepare()["ok"])
+        self.fidelity("tv-exit")  # normal stop never blames the preset
+        self.assertTrue(prepare()["ok"])
+        self.env["SERVICE_RESULT"] = "signal"
+        self.fidelity("tv-exit")
+        self.assertTrue(prepare()["blocked"])
+        self.assertIn("Synthetic", self.fidelity("status"))
+        self.fidelity("projectm", "--reset")
+        self.assertTrue(prepare()["ok"])
+        self.page_says(self.first, ok=True, kiosk=True, projectm={"preset": "Synthetic"})
+        kiosk = self.home / ".local/share/fidelity/state/kiosk-heartbeat.json"
+        self.assertIn("Synthetic", kiosk.read_text())
+        self.page_says(self.first, ok=True, scene="vu")
+        self.assertIn("Synthetic", kiosk.read_text())  # another page cannot mask it
+
     def test_performance_cli_reads_heartbeat_history(self):
         self.page_says(self.first, ok=True, fps=26, height=540, scene="acid", music=True,
                        target_fps=30, song="private song")

@@ -58,3 +58,60 @@ test("long rotations bound timing reports without expiring other scenes",async()
   assert.ok(timing.data.rows["feedback-afterglow"]);
   assert.ok(timing.data.rows["projectm:99"]);
 });
+
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function until(condition,timeout=3000) {
+  const end=Date.now()+timeout;
+  while(!condition()) {
+    if (Date.now()>end) throw Error("Timed out");
+    await delay(10);
+  }
+}
+
+test("kiosk coalesces preset presses, waits for durable acknowledgement and reports a render fault",async t=>{
+  const {default:projectm,presetIdentity}=await import("../app/js/scenes/projectm.js");
+  const calls=[], loads=[], events=[];
+  const memory=new Float32Array(1024);
+  let acknowledge;
+  t.mock.method(globalThis,"fetch",async (path,opts)=>{
+    if (path==="/api/projectm/recovery" && opts?.method==="POST") {
+      const body=JSON.parse(opts.body);
+      events.push(body);
+      calls.push(body.action);
+      if(body.action==="prepare" && !acknowledge) {
+        await new Promise(resolve=>{acknowledge=resolve;});
+      }
+      return {ok:true,json:async()=>({ok:true})};
+    }
+    return {ok:true,json:async()=>path==="/api/projectm"?[]:path==="/api/projectm/pack"?{groups:[]}:{}};
+  });
+  const oldWindow=globalThis.window, oldDocument=globalThis.document;
+  globalThis.window={KoelProjectM:async()=>({
+    HEAPF32:memory,
+    cwrap: name=>name.endsWith("_init")?()=>0:text=>{calls.push("load");loads.push(text);},
+    _malloc:()=>4,_free(){},_koel_projectm_destroy(){},
+    _koel_projectm_add_pcm(){},_koel_projectm_render(){},_koel_projectm_resize(){},
+  })};
+  globalThis.document={createElement:()=>({style:{},remove(){}})};
+  t.after(()=>{globalThis.window=oldWindow;globalThis.document=oldDocument;});
+  const saved=new Map();
+  const run=projectm.create({canvas:{width:960,height:540,after(){}},signal:{wave:()=>new Uint8Array(512).fill(128)},saved,kiosk:true});
+  await until(()=>acknowledge);
+  assert.equal(loads.length,0,"WASM must not load before prepare is acknowledged");
+  acknowledge();
+  await until(()=>loads.length===1);
+  for(let i=0;i<12;i++) run.frame(i/30,1/30);
+  await until(()=>calls.includes("ready"));
+  assert.equal(events[0].entry.key,await presetIdentity(loads[0]));
+  assert.equal(saved.get("projectm.cursor").index,0);
+  run.nextPreset(1); run.nextPreset(1); run.nextPreset(1);
+  await until(()=>loads.length===2);
+  assert.equal(events.filter(e=>e.action==="prepare").length,2);
+  assert.equal(events.filter(e=>e.action==="prepare")[1].entry.index,3);
+  assert.equal(run.diagnostics().loads,2);
+  run.fault(Error("Graphics context lost"));
+  run.dispose();
+  await until(()=>calls.includes("fault"));
+  assert.equal(events.at(-1).token,events.filter(e=>e.action==="prepare").at(-1).token);
+  assert.equal(calls.includes("clear"),false);
+});
