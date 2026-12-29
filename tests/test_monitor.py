@@ -102,3 +102,11 @@ class Monitor(unittest.TestCase):
                 patch.object(pi.subprocess, "Popen", return_value=child):
             pi.tv()
         child.send_signal.assert_called_once_with(signal.SIGTERM)
+
+    def test_legacy_rollback_uses_current_general_report(self):
+        pi.save("kiosk-heartbeat.json", {"version": "newer", "time": self.now - 600})
+        pi.save("heartbeat.json", {"version": "release", "time": self.now})
+        with patch.object(pi, "CURRENT", pi.STATE / "legacy"):
+            self.assertEqual(pi.tv_report()["version"], "release")
+            pi.monitor()
+            pi.end_projectm.assert_not_called()

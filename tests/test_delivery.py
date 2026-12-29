@@ -146,6 +146,17 @@ class PretendPi(unittest.TestCase):
         self.assertNotIn("Git cache is locked", self.fidelity("update"))
         self.assertTrue(lock.exists())
 
+    def test_proven_release_reconciles_units_from_older_updater(self):
+        self.page_says(self.first, ok=True)
+        self.fidelity("update")
+        units = self.home / ".config/systemd/user"
+        (units / "fidelity-watchdog.timer").unlink()
+        tv = units / "fidelity-tv.service"
+        tv.write_text("[Service]\nRestart=always\n")
+        self.fidelity("update")
+        self.assertIn("tv-exit", tv.read_text())
+        self.assertTrue((units / "fidelity-watchdog.timer").is_file())
+
     def test_projectm_recovery_api_and_service_exit(self):
         base = f"http://127.0.0.1:{self.port}"
         message = {"action": "prepare", "session": "test", "token": "incoming",

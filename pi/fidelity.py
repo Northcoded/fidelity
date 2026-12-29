@@ -197,6 +197,15 @@ def tv_exit():
     end_projectm("kiosk service: " + result if result and result != "success" else None)
 
 
+def tv_report():
+    """Prefer dedicated kiosk reports, but support a rollback to legacy pages."""
+    page = load("kiosk-heartbeat.json")
+    if not page or (page.get("version") and page["version"] != current()
+                    and not (CURRENT / "box/projectm_recovery.py").is_file()):
+        return load("heartbeat.json")
+    return page
+
+
 def monitor():
     """Independent timer: detect a frozen page or failed service, never an intentional stop."""
     now = time.time()
@@ -218,11 +227,7 @@ def monitor():
     if current() != load("state.json").get("good") or (STATE / "preview").exists():
         return  # leave release tests and updates to the updater
     since = old.get("since", now)
-    page = load("kiosk-heartbeat.json")
-    # Legacy pages (e.g. during migration) can still be monitored until the
-    # first dedicated kiosk heartbeat arrives.
-    if not page:
-        page = load("heartbeat.json")
+    page = tv_report()
     reported = page.get("time", 0)
     last_restart = old.get("restart", 0)
     booted = load("kiosk-start.json").get("time", 0)
@@ -325,6 +330,14 @@ def update(repair=False, restarting=False):
             page = load("heartbeat.json")
             if page.get("time", 0) >= load("state.json").get("activated", 0) and page.get("version"):
                 judge()
+    # An older updater can prove this release and copy its new CLI while
+    # still writing the old unit definitions. Reconcile on the next invocation
+    # of the new CLI, without interrupting music or waiting on GitHub.
+    if current() and current() == load("state.json").get("good") and (CURRENT / "box/projectm_recovery.py").is_file():
+        expected = {"fidelity-tv.service": TV, "fidelity-watchdog.service": WATCHDOG,
+                    "fidelity-watchdog.timer": WATCHDOG_TIMER}
+        if any(not (UNITS / name).is_file() or (UNITS / name).read_text() != spec for name, spec in expected.items()):
+            setup()
     git, version = fetch_release(timeout=8 if restarting else 120)
     state = load("state.json")
     if (version == current() and not repair) or version in state.get("bad", []):
@@ -544,7 +557,7 @@ def tv():
 
 
 def status():
-    state, page = load("state.json"), load("kiosk-heartbeat.json") or load("heartbeat.json")
+    state, page = load("state.json"), tv_report()
     version = current() or "nothing"
     seen = time.time() - page.get("time", 0)
     say(f"Version   {version if version.startswith('preview') else version[:8]}{' (proven)' if version == state.get('good') else ''}")
@@ -614,7 +627,7 @@ def rollback():
 
 def doctor():
     """Read-only, usable over SSH, even when the desktop tools are absent."""
-    page = load("kiosk-heartbeat.json") or load("heartbeat.json")
+    page = tv_report()
     age = time.time() - page.get("time", 0)
     say("Release   " + (current() or "none")[:8])
     if age <= 60:
