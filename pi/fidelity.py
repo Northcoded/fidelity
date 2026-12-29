@@ -9,6 +9,10 @@
   fidelity logs         follow the logs
   fidelity projectm     report suspected presets (--reset to retry them)
   fidelity gpu          local per-preset GPU/render profiler (--json or --sort gpu_p95)
+  fidelity display      HDMI/EDID diagnostics (--wake enables a detected disabled output)
+  fidelity repair-kiosk  reconcile installed services and restart TV (--safe or --normal)
+  fidelity audio        independent capture status (--enable or --disable)
+  fidelity presets      preset catalog and measured performance (--scan, --json)
   fidelity projectm-bench  compare native and browser projectM (opt-in)
   fidelity performance  daily render metrics (--days 7 --json for export)
   fidelity plays        local listening counts (--days 30 --json for export)
@@ -105,6 +109,11 @@ def activate(version, restart=False):
         setup()  # first time: the services have to exist before they can start
     if restart or not old or backend(old) != backend(RELEASES / version):
         systemctl("restart", "fidelity-web.service")
+    if old and (old/"box/audio_service.py").is_file():
+        incoming=RELEASES/version/"box/audio_service.py"
+        if not incoming.is_file():systemctl("stop","fidelity-audio.service")
+        elif incoming.read_bytes()!=(old/"box/audio_service.py").read_bytes():
+            systemctl("try-restart","fidelity-audio.service")
 
 
 def go_back(why):
@@ -337,7 +346,7 @@ def update(repair=False, restarting=False):
     # of the new CLI, without interrupting music or waiting on GitHub.
     if current() and current() == load("state.json").get("good") and (CURRENT / "box/projectm_recovery.py").is_file():
         expected = {"fidelity-tv.service": TV, "fidelity-watchdog.service": WATCHDOG,
-                    "fidelity-watchdog.timer": WATCHDOG_TIMER}
+                    "fidelity-watchdog.timer": WATCHDOG_TIMER, "fidelity-audio.service": AUDIO}
         if any(not (UNITS / name).is_file() or (UNITS / name).read_text() != spec for name, spec in expected.items()):
             setup()
     git, version = fetch_release(timeout=8 if restarting else 120)
@@ -422,6 +431,16 @@ RestartSec=5
 TimeoutStopSec=10
 ExecStopPost=/usr/bin/python3 %h/.local/bin/fidelity tv-exit
 """
+AUDIO = f"""[Unit]
+Description=Fidelity independent PipeWire capture
+After=pipewire.service wireplumber.service
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/share/fidelity/current/box/audio_service.py --state %h/.local/share/fidelity/state --port {PORT}
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=default.target
+"""
 WATCHDOG = """[Unit]
 Description=Fidelity TV recovery
 [Service]
@@ -463,7 +482,7 @@ def setup():
     """This command and the services, from the release that is running. Safe to repeat."""
     write(COMMAND, (CURRENT / "pi/fidelity.py").read_text(), 0o755)
     units = {"fidelity-web.service": WEB, "fidelity-update.service": UPDATE, "fidelity-update.timer": TIMER, "fidelity-tv.service": TV,
-             "fidelity-watchdog.service": WATCHDOG, "fidelity-watchdog.timer": WATCHDOG_TIMER}
+             "fidelity-watchdog.service": WATCHDOG, "fidelity-watchdog.timer": WATCHDOG_TIMER, "fidelity-audio.service": AUDIO}
     if any([write(UNITS / name, text) for name, text in units.items()]):
         systemctl("daemon-reload")
     systemctl("enable", "--now", "fidelity-watchdog.timer")
@@ -519,6 +538,32 @@ def restart():
     say(f"Starting Fidelity {version[:8]} on the TV.")
 
 
+def repair_kiosk():
+    """Install this release's service definitions before first successful heartbeat."""
+    if not current():
+        sys.exit("No installed release. Run fidelity update first.")
+    verify(CURRENT.resolve())
+    if Path(__file__).resolve()!=(CURRENT/"pi/fidelity.py").resolve():
+        # The external CLI may still be from an older release. Run the selected
+        # payload's implementation under the already-held updater lock.
+        script=CURRENT/"pi/fidelity.py"
+        import runpy
+        entry=runpy.run_path(str(script),run_name="fidelity_repair")
+        if "repair_kiosk" not in entry:sys.exit("Installed release predates kiosk repair. Update first.")
+        return entry["repair_kiosk"]()
+    if "--safe" in sys.argv[2:]:
+        STATE.mkdir(parents=True,exist_ok=True)
+        (STATE/"safe-kiosk").touch()
+    elif "--normal" in sys.argv[2:]:
+        (STATE/"safe-kiosk").unlink(missing_ok=True)
+    setup()
+    systemctl("daemon-reload").check_returncode()
+    systemctl("reset-failed","fidelity-tv.service")
+    systemctl("restart","fidelity-tv.service").check_returncode()
+    say("Kiosk service repaired. Safe startup is "+("on" if (STATE/"safe-kiosk").exists() else "off")+".")
+    say("Check fidelity status after the TV has started.")
+
+
 def tv_start():
     """Run by the desktop when it starts: hand its display to the service."""
     systemctl("import-environment", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP")
@@ -531,6 +576,14 @@ def tv():
         sys.exit("Chromium isn't installed.")
     if not server_answers(current() or "", 30):
         sys.exit("Fidelity server not ready. Retrying.")
+    # Recover a compositor-disabled HDMI output but never force a mode.
+    try:
+        sys.path.insert(0,str(CURRENT))
+        from box.display import wake
+        result=wake()
+        if result.get("action")=="enabled":say("HDMI output enabled: "+result["output"])
+    except (ImportError,OSError):
+        pass
     # Keep a tiny supervisor as the service's main process. Even a Chromium
     # exit code of zero is unexpected unless systemd asked us to stop.
     stopping, child = False, None
@@ -546,8 +599,9 @@ def tv():
 
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
-        child = subprocess.Popen([browser, "--kiosk", "--no-first-run", "--noerrdialogs", "--disable-session-crashed-bubble", "--password-store=basic",
-            "--autoplay-policy=no-user-gesture-required", f"--user-data-dir={BASE / 'chromium'}", f"http://localhost:{PORT}/?listen&pi"])  # fmt: skip
+        safe=(STATE/"safe-kiosk").exists()
+        child = subprocess.Popen([browser, *(["--disable-gpu"] if safe else []), "--kiosk", "--no-first-run", "--noerrdialogs", "--disable-session-crashed-bubble", "--password-store=basic",
+            "--autoplay-policy=no-user-gesture-required", f"--user-data-dir={BASE / 'chromium'}", f"http://localhost:{PORT}/?listen&pi"+("&safe&scene=vu" if safe else "")])  # fmt: skip
         if stopping:
             stop(signal.SIGTERM, None)
         result = child.wait()
@@ -567,6 +621,12 @@ def status():
         say(f"Skipped   {state['bad'][-1][:8]}: {state.get('why')}")
     try:
         say("HDMI      " + (", ".join(displays()) or "no display detected"))
+        try:
+            sys.path.insert(0,str(CURRENT))
+            from box.display import connectors
+            for row in connectors():
+                say("  "+row["connector"]+" · "+row["status"]+" · "+row["enabled"]+" · EDID "+str(row["edid_bytes"])+" bytes")
+        except (ImportError,OSError):pass
     except OSError:
         pass
     recovery = load("projectm-recovery.json")
@@ -578,6 +638,7 @@ def status():
     if seen > 60:
         active = systemctl("is-active", "--quiet", "fidelity-tv.service").returncode == 0
         return say("TV        browser running, no recent page report" if active else "TV        kiosk stopped")
+    if (STATE/"safe-kiosk").exists():say("Safe mode  enabled; fidelity repair-kiosk --normal to restore acceleration")
     if page.get("version") and page["version"] != version:
         say(f"TV build  {page['version'][:8]} (installed {version[:8]})")
     if page.get("idle"):
@@ -609,8 +670,9 @@ def status():
 
 
 def uninstall():
+    systemctl("disable", "--now", "fidelity-audio.service")
     systemctl("disable", "--now", "fidelity-watchdog.timer", "fidelity-update.timer", "fidelity-tv.service", "fidelity-web.service")
-    for name in ("fidelity-web.service", "fidelity-update.service", "fidelity-update.timer", "fidelity-tv.service", "fidelity-watchdog.service", "fidelity-watchdog.timer"):
+    for name in ("fidelity-web.service", "fidelity-update.service", "fidelity-update.timer", "fidelity-tv.service", "fidelity-watchdog.service", "fidelity-watchdog.timer", "fidelity-audio.service"):
         (UNITS / name).unlink(missing_ok=True)
     systemctl("daemon-reload")
     for path in (AUTOSTART, COMMAND):
@@ -713,6 +775,29 @@ def main():
         return doctor()
     if command == "status":
         return status()
+    if command == "display":
+        sys.path.insert(0,str(CURRENT))
+        from box.display import report,wake
+        data=report()
+        if "--wake" in sys.argv[2:]:data["recovery"]=wake(data["connectors"])
+        return say(json.dumps(data,indent=2))
+    if command == "audio":
+        sys.path.insert(0,str(CURRENT))
+        from box.audio_service import query,SOCKET
+        if "--enable" in sys.argv[2:]:
+            if not shutil.which("pw-record"):sys.exit("Install PipeWire command-line tools first (pw-record).")
+            write(UNITS/"fidelity-audio.service",AUDIO)
+            systemctl("daemon-reload")
+            systemctl("enable","--now","fidelity-audio.service").check_returncode()
+            say("Independent capture enabled. Restart Fidelity to switch the UI to this source.")
+        if "--disable" in sys.argv[2:]:
+            systemctl("disable","--now","fidelity-audio.service").check_returncode()
+            return say("Independent capture disabled. Restart Fidelity to use browser microphone capture.")
+        try:return say(json.dumps(json.loads(query(STATE/SOCKET,"status")),indent=2))
+        except (OSError,ValueError):return say("Independent capture not ready. Check systemctl --user status fidelity-audio.")
+    if command == "presets":
+        reporter=CURRENT/"box/preset_catalog.py"
+        os.execv(sys.executable,[sys.executable,str(reporter),"--state",str(STATE),*sys.argv[2:]])
     if command in ("gpu", "projectm-bench"):
         reporter = CURRENT / ("box/gpu_profile.py" if command=="gpu" else "box/projectm_bench.py")
         if not reporter.is_file():
@@ -724,7 +809,7 @@ def main():
         if not reporter.is_file():
             return say("Reporting is not installed in this release.")
         os.execv(sys.executable, [sys.executable, str(reporter), "--state", str(STATE), *sys.argv[2:]])
-    changes = {"restart": restart, "tv-start": tv_start, "update": update, "install": install, "rollback": rollback, "preview": preview, "preview-stop": preview_stop, "uninstall": uninstall}
+    changes = {"repair-kiosk": repair_kiosk, "restart": restart, "tv-start": tv_start, "update": update, "install": install, "rollback": rollback, "preview": preview, "preview-stop": preview_stop, "uninstall": uninstall}
     if command not in changes:
         return say(__doc__)
     BASE.mkdir(parents=True, exist_ok=True)
@@ -740,3 +825,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

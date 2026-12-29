@@ -9,7 +9,7 @@ import threading
 import time
 
 DB = "gpu-profile.sqlite3"
-MAX_ROWS = 512
+MAX_ROWS = 20000
 SCHEMA = """CREATE TABLE IF NOT EXISTS profiles (
     key TEXT, engine TEXT, height INTEGER, updated REAL, data TEXT,
     PRIMARY KEY(key,engine,height))"""
@@ -51,6 +51,7 @@ class GPUProfileLog:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.lock, closing(sqlite3.connect(self.path, timeout=.15)) as conn, conn:
             conn.execute(SCHEMA)
+            conn.execute("CREATE INDEX IF NOT EXISTS profiles_updated ON profiles(updated)")
             row = conn.execute("SELECT data FROM profiles WHERE key=? AND engine=? AND height=?", (key, engine, h)).fetchone()
             current = json.loads(row[0]) if row else {"samples": 0, "peaks": {}, "heap_min": None}
             # Do not replace an accurate p95 with zero when timing isn't supported.
@@ -63,7 +64,8 @@ class GPUProfileLog:
                 current["heap_min"] = values["heap_mb"] if low is None else min(low, values["heap_mb"])
             current.update(name=name[:240], samples=current["samples"]+1, latest=values)
             conn.execute("INSERT OR REPLACE INTO profiles VALUES (?,?,?,?,?)", (key, engine, h, now, json.dumps(current)))
-            conn.execute("DELETE FROM profiles WHERE rowid IN (SELECT rowid FROM profiles ORDER BY updated DESC,rowid DESC LIMIT -1 OFFSET ?)", (MAX_ROWS,))
+            if row is None:
+                conn.execute("DELETE FROM profiles WHERE rowid IN (SELECT rowid FROM profiles ORDER BY updated DESC,rowid DESC LIMIT -1 OFFSET ?)", (MAX_ROWS,))
         return True
 
 
@@ -99,3 +101,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

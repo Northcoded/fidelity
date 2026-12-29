@@ -1,4 +1,5 @@
 import {workerCapable,workerRenderer,mainRenderer} from "../projectm-transport.js";
+import {lookahead} from "../projectm-lookahead.js";
 // Original, shader-free MilkDrop presets for the Pi. Keep the same WASM instance
 // across preset changes, album reveals and adaptive resolution changes.
 function milk(mode, zoom, rotation, warp, rgb) {
@@ -100,6 +101,25 @@ export default {
     const send=(action,extra={})=>recovery({session,action,...extra});
     const heap=()=>renderer?.heap()||0;
     const position=()=>index-group.start+1;
+    async function readEntry(choice,abort) {
+      let entry;
+      if(choice<bank.length)entry=bank[choice];
+      else {
+        const response=await fetch("/api/projectm/pack/"+(choice-bank.length),
+          {signal:AbortSignal.any([abort,AbortSignal.timeout(5000)])});
+        if(!response.ok)throw Error("Unreadable preset");
+        entry=await response.json();
+      }
+      if(!Array.isArray(entry)||typeof entry[0]!=="string"||typeof entry[1]!=="string")
+        throw Error("Unreadable preset");
+      const identity=kiosk?await presetIdentity(entry[1]):null;
+      return {entry,identity};
+    }
+    const prepared=lookahead(readEntry);
+    function primeNext() {
+      if(!gone&&group?.count>1)prepared.prime(step(group,index,1));
+    }
+
     function diagnostic(){return {preset:name,key,index:loadedIndex,requested:index,
       loading:loading||transitioning||resizing,loads,heap_mb:heap(),engine:mode,height,
       profile:metrics,switch_ms:firstFrameMs,priority};}
@@ -132,24 +152,18 @@ export default {
       const wantedGroup=group.name;
       const valid=()=>!gone && current===generation;
       async function apply() {
-        let entry;
+        let entry,identity;
         try {
-          if (choice<bank.length) entry=bank[choice];
-          else {
-            request=new AbortController();
-            const response=await fetch("/api/projectm/pack/"+(choice-bank.length),
-              {signal:AbortSignal.any([request.signal,AbortSignal.timeout(5000)])});
-            if (!response.ok) throw Error("Unreadable preset");
-            entry=await response.json();
-          }
-          if (!Array.isArray(entry) || typeof entry[0]!=="string" || typeof entry[1]!=="string")
-            throw Error("Unreadable preset");
+          request=new AbortController();
+          const cached=await prepared.take(choice,request.signal);
+          if(!valid())return;
+          const value=cached || await readEntry(choice,request.signal);
+          ({entry,identity}=value);
         } catch {
-          if (valid()) retry(by);
+          if(valid())retry(by);
           return;
         }
-        if (!valid()) return;
-        const identity=kiosk ? await presetIdentity(entry[1]) : null;
+        if(!valid())return;
         // A previous scene may still be clearing its flight recorder.
         await serialized(async()=>{
           if (!valid()) return;
@@ -185,7 +199,7 @@ export default {
             loads++;
             name=entry[0];key=identity;
             loadedIndex=choice;
-            if(valid()){failed=0;fallback=false;loading=false;}
+            if(valid()){failed=0;fallback=false;loading=false;primeNext();}
             started=null;
           } finally { transitioning=false; }
         });
@@ -198,6 +212,7 @@ export default {
       if (!ready) return;
       failed=0;
       fallback=false;
+      prepared.clear();
       group=groups[(groups.indexOf(group)+by+groups.length)%groups.length];
       select(group.start,by);
     }
@@ -320,6 +335,7 @@ export default {
         gone=true;
         clearTimeout(timer);
         request?.abort();
+        prepared.clear();
         label.remove();
         // Preserve the suspect on a fault. A normal scene change is not a crash.
         if (kiosk && (!faulted || !token)) serialized(()=>send("clear")).catch(()=>{});
@@ -328,3 +344,4 @@ export default {
     };
   },
 };
+

@@ -285,7 +285,7 @@ still affect both renderers.
 
 **Per-preset profiler.** The TV records rolling frame intervals, CPU submission
 time, optional GPU elapsed time, preset switching latency, and WASM heap size.
-The local SQLite history retains up to 512 preset/renderer/resolution
+The local SQLite history retains up to 20,000 preset/renderer/resolution
 combinations, excluding menu and idle measurements. GPU queries run
 asynchronously and are discarded on disjoint events; unavailable GPU timing
 is shown as unavailable, rather than guessed from CPU time. Heap growth is
@@ -354,6 +354,136 @@ The CLI can also use an already-built native runner via `--native-binary`.
 The benchmark does not change system configuration or install the renderer
 as a service.
 
+#### Preparing and classifying presets
+
+The browser keeps one upcoming preset in memory (including its identity hash)
+while the current preset is still rendering. Repeated navigation reuses that
+entry or cancels it. This removes ZIP-read/network/hash work from the normal
+rotation boundary; it does **not** precompile GL shaders or allocate a second
+GPU context. The pinned WASM wrapper compiles during load, so expensive shaders
+can still pause visible motion. The native experiment can test libprojectM's
+one-second soft blend; it renders both presets briefly, so test known-safe
+presets on the Pi before using this as the default.
+
+```sh
+~/.local/bin/fidelity presets --scan
+~/.local/bin/fidelity presets
+~/.local/bin/fidelity presets --json > ~/fidelity-preset-catalog.json
+```
+
+The low-priority scan reads up to 20,000 private ZIP entries, never renders
+a shader, and atomically builds a local SQLite catalog. Labels describe
+observable preset structure (custom shaders, shapes, waveform, texture or
+per-pixel equations). Complexity is an estimate, **not** a measured GPU cost.
+The report joins live profiler results by content hash, renderer and
+resolution, and names quarantined presets separately. A preset without
+measurements is untested, not proven safe. Rescan when the ZIP changes;
+perform the initial scan when Fidelity is idle.
+
+#### Independent capture (opt-in Pi experiment)
+
+```sh
+~/.local/bin/fidelity audio --enable
+~/.local/bin/fidelity audio
+~/.local/bin/fidelity restart
+```
+
+The separate systemd user service opens the default PipeWire recording source,
+keeps twelve seconds of PCM in RAM, and serves bounded audio chunks via an
+owner-only Unix socket. The kiosk uses this stream when available, otherwise
+falls back to its existing browser microphone. The same listener, recording
+naming, album follower and remote UI are retained. The service keeps capturing
+when Chromium exits, or even when the TV kiosk is intentionally stopped,
+until explicitly disabled. No clips are written to disk. When the kiosk
+heartbeat is absent for 15 seconds, the service attempts Shazam recognition
+only if the existing permission is enabled, gated by room level, with two
+matching clips required. The result is visible in `fidelity audio` and does
+not automatically create listening history or overwrite the browser's
+confirmed track. This experimental background path still needs on-device
+testing for music/noise discrimination. The existing browser continues to
+own its live recognition while its heartbeat is healthy.
+
+```sh
+~/.local/bin/fidelity audio --disable
+~/.local/bin/fidelity restart
+```
+
+#### Native live rendering and external textures
+
+Once the existing native benchmark build is installed (see above), enable the
+independent audio service and stop the kiosk. Try a known-safe ZIP preset:
+
+```sh
+systemctl --user stop fidelity-tv
+~/.local/bin/fidelity projectm-bench --engine native --gles --live --textures --index 0 --height 540 --seconds 30
+systemctl --user start fidelity-tv
+```
+
+If the library was built for desktop GL, omit `--gles`. To measure a soft
+transition, add `--next-index 1` (choose two known-safe indices). The harness
+reads the next preset before creating the graphics context and reports the
+time spent submitting the switch. These native-only feature tests aren't fair
+comparisons to the silent WASM benchmark; run `--engine all` without these flags
+for that comparison. The test window is finite, not a replacement for the
+production kiosk. No Chromium process is needed for its visualization.
+
+The native texture search path can use entries under a ZIP `Textures/`
+directory plus optional owner files in
+`~/.local/share/fidelity/state/projectm-textures/`. Files are staged in a
+temporary directory (no archive paths extracted), limited to 96 PNG/JPEG/BMP
+images, 4 MiB per image, 2048 pixels per axis, 24 MiB compressed and 64 MiB
+estimated RGBA+mipmap input budget. The budget is **not a guarantee of total
+GPU memory**: libprojectM also uses internal render/feedback textures and may
+allocate decode buffers. Images over budget are skipped; local filenames win
+collisions, and referenced ZIP images have priority. The existing WASM wrapper
+does not expose libprojectM's texture search path API, so browser texture
+support is not enabled by this change.
+
+#### HDMI / TV needs unplugging after reboot
+
+If a release rolls back before producing a TV heartbeat, the previous kiosk
+unit may still be in use. After updating to a release containing this command,
+stop any temporary test unit and run the installed release's repair directly:
+
+```sh
+systemctl --user stop fidelity-tv
+~/.local/bin/fidelity update
+python3 ~/.local/share/fidelity/current/pi/fidelity.py repair-kiosk --safe
+```
+
+This regenerates service definitions without requiring a successful TV
+heartbeat first, starts Chromium with GPU acceleration disabled and selects
+the VU meter. It never edits the HDMI boot configuration. New unproven
+releases also begin on VU (without automatically running the visual benchmark)
+even when launched by a legacy updater. Once the TV is stable, restore normal
+GPU acceleration with `fidelity repair-kiosk --normal` and explicitly choose a
+visual. Safe mode persists until turned off; the trial scene does not overwrite
+your saved choice.
+
+Capture diagnostics while the TV is black, before reconnecting HDMI:
+
+```sh
+~/.local/bin/fidelity display
+~/.local/bin/fidelity status
+~/.local/bin/fidelity display --wake
+```
+
+At kiosk startup or on explicit `--wake`, Fidelity can ask a Wayland
+compositor with `wlr-randr` to enable a single physically connected output
+with a readable EDID and modes when the compositor reports it disabled.
+It does not power-cycle a working connector or force display modes. If KMS
+reports disconnected or EDID 0 bytes, the problem is lower than Chromium.
+Compare the same output after replugging. On a Pi 4 with full KMS a known
+supported 1080p60 output can be forced using
+`video=HDMI-A-1:1920x1080@60D` on the **existing single line** in
+`/boot/firmware/cmdline.txt` (use the actual HDMI-A port, remove conflicting
+video= settings for that port, and back up the file first). This is an
+operator decision, not an automatic Fidelity change. See Raspberry Pi's
+[KMS HDMI troubleshooting guide](https://pip.raspberrypi.com/categories/685-app-notes-guides-whitepapers/documents/RP-004341-WP/Troubleshooting-KMS-HDMI-output.pdf).
+If the screen remains black, restore the backup over SSH; an EDID override
+may need a good EDID captured while the TV is connected and working.
+
+
 
 Four original presets are built in. To test your own trusted MilkDrop files,
 copy a small selection to the Pi and restart the TV service.
@@ -367,3 +497,4 @@ ssh nick@fidelity.local 'systemctl --user restart fidelity-tv.service'
 The loose folder loads up to 32 files in filename order, 64 KiB each. External
 textures are unsupported. Presets with custom shaders may render differently
 or fail. Remove the offending file and restart if necessary.
+
