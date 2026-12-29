@@ -44,3 +44,17 @@ jobs:
           if [ "${{ matrix.gles }}" = ON ]; then profile=(gles); fi
           LIBGL_ALWAYS_SOFTWARE=1 SDL_VIDEODRIVER=x11 xvfb-run -a "$RUNNER_TEMP/projectm-native" tests/fixtures/projectm-test.milk 360 3 30 "${profile[@]}" > "$RUNNER_TEMP/native-result"
           tail -1 "$RUNNER_TEMP/native-result" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["engine"]=="native" and r["width"]==640 and r["height"]==360 and r["frames"]>0 and r["fps"]>0 and r["library"]=="4.1.8"; print(r)'
+
+      - name: Exercise native live PCM and soft transition
+        run: |
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/projectm-install/lib"
+          profile=()
+          if [ "${{ matrix.gles }}" = ON ]; then profile=(gles); fi
+          mkdir "$RUNNER_TEMP/textures"
+          python3 -u -c 'import os,time
+          stop=time.monotonic()+12
+          try:
+              while time.monotonic()<stop: os.write(1,bytes(1024)); time.sleep(.02)
+          except BrokenPipeError: pass' |
+            LIBGL_ALWAYS_SOFTWARE=1 SDL_VIDEODRIVER=x11 xvfb-run -a "$RUNNER_TEMP/projectm-native" tests/fixtures/projectm-test.milk 360 6 30 "${profile[@]}" --live --textures "$RUNNER_TEMP/textures" --next tests/fixtures/projectm-test.milk > "$RUNNER_TEMP/native-live"
+          tail -1 "$RUNNER_TEMP/native-live" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["audio_frames"]>0 and r["soft_switch_submit_ms"] is not None; print(r)'

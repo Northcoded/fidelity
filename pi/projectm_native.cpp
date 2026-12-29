@@ -18,6 +18,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cstdint>
 
 using Clock=std::chrono::steady_clock;
 static double ms(Clock::duration d){return std::chrono::duration<double,std::milli>(d).count();}
@@ -76,12 +79,22 @@ static void failure(const char*,const char* message,void* data){
 }
 
 int main(int argc,char** argv){
-    if(argc!=5&&argc!=6){std::cerr<<"Usage: projectm-native PRESET HEIGHT SECONDS FPS [gles]\n";return 2;}
+    if(argc<5){std::cerr<<"Usage: projectm-native PRESET HEIGHT SECONDS FPS [gles] [--textures DIR] [--live] [--next PRESET]\n";return 2;}
     SDL_Window* window=nullptr;SDL_GLContext context=nullptr;projectm_handle pm=nullptr;
     auto cleanup=[&](){if(pm)projectm_destroy(pm);if(context)SDL_GL_DeleteContext(context);if(window)SDL_DestroyWindow(window);SDL_Quit();};
     try {
-        const bool gles=argc==6&&std::string(argv[5])=="gles";
-        if(argc==6&&!gles)throw std::runtime_error("Unknown GL profile");
+        bool gles=false,live=false;
+        std::string textures,nextPath,nextPreset;
+        for(int i=5;i<argc;++i){
+            const std::string flag=argv[i];
+            if(flag=="gles")gles=true;
+            else if(flag=="--live")live=true;
+            else if(flag=="--textures"&&i+1<argc)textures=argv[++i];
+            else if(flag=="--next"&&i+1<argc)nextPath=argv[++i];
+            else throw std::runtime_error("Unknown renderer option");
+        }
+        if(live&&fcntl(STDIN_FILENO,F_SETFL,fcntl(STDIN_FILENO,F_GETFL)|O_NONBLOCK)<0)
+            throw std::runtime_error("Cannot set nonblocking audio input");
         const int height=std::stoi(argv[2]), seconds=std::stoi(argv[3]), fps=std::stoi(argv[4]);
         if(height<180||height>1080||seconds<3||seconds>60||(fps!=30&&fps!=60))throw std::runtime_error("Invalid benchmark parameters");
         const int width=static_cast<int>(std::lround(height*16.0/9));
@@ -89,6 +102,13 @@ int main(int argc,char** argv){
         if(!input)throw std::runtime_error("Cannot read preset");
         const std::string preset((std::istreambuf_iterator<char>(input)),{});
         if(preset.empty()||preset.size()>512000)throw std::runtime_error("Invalid preset size");
+        if(!nextPath.empty()){
+            if(seconds<6)throw std::runtime_error("Transition measurement needs at least six seconds");
+            std::ifstream nextFile(nextPath,std::ios::binary);
+            if(!nextFile)throw std::runtime_error("Cannot read next preset");
+            nextPreset.assign(std::istreambuf_iterator<char>(nextFile),{});
+            if(nextPreset.empty()||nextPreset.size()>512000)throw std::runtime_error("Invalid next preset");
+        }
         if(SDL_Init(SDL_INIT_VIDEO)!=0)throw std::runtime_error(SDL_GetError());
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,gles?SDL_GL_CONTEXT_PROFILE_ES:SDL_GL_CONTEXT_PROFILE_CORE);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,gles?0:3);
@@ -109,15 +129,23 @@ int main(int argc,char** argv){
         projectm_set_preset_switch_failed_event_callback(pm,failure,&failed);
         projectm_set_window_size(pm,w,h);projectm_set_fps(pm,fps);
         projectm_set_preset_locked(pm,true);
+        if(!nextPreset.empty())projectm_set_soft_cut_duration(pm,1.0);
+        if(!textures.empty()){
+            const char* paths[]={textures.c_str()};
+            projectm_set_texture_search_paths(pm,paths,1);
+        }
         auto beginLoad=Clock::now();
         projectm_load_preset_data(pm,preset.c_str(),false);
         double loadMs=ms(Clock::now()-beginLoad);
         if(failed)throw std::runtime_error("Native preset load failed");
-        int count=0;double elapsed=0,firstFrameMs=-1;
+        int count=0;double elapsed=0,firstFrameMs=-1,switchMs=-1;
         std::deque<double> intervals,cpu;
         {
             GpuTimer timer(!gles); // GLES timer queries require a separate disjoint extension path.
-            const std::array<float,512> silence{};
+            std::array<float,512> pcm{};
+            std::array<std::int16_t,2048> incoming{};
+            auto lastPcm=Clock::now();
+            int audioFrames=0;
             const auto step=std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0/fps));
             const auto warm=Clock::now()+std::chrono::seconds(2);
             auto start=warm,last=Clock::time_point{},deadline=Clock::now();
@@ -133,7 +161,26 @@ int main(int argc,char** argv){
                 if(measuring&&last!=Clock::time_point{})add(intervals,ms(now-last));
                 if(measuring)last=now;
                 auto submit=Clock::now();
-                projectm_pcm_add_float(pm,silence.data(),silence.size(),PROJECTM_MONO);
+                if(measuring&&!nextPreset.empty()&&switchMs<0&&now-start>=std::chrono::seconds(seconds/2)){
+                    projectm_load_preset_data(pm,nextPreset.c_str(),true);
+                    switchMs=ms(Clock::now()-submit);
+                }
+                if(live){
+                    bool received=false;
+                    // The producer sends 512-sample blocks, never queue behind GL.
+                    for(int burst=0;burst<4;++burst){
+                        const auto bytes=read(STDIN_FILENO,incoming.data(),sizeof(incoming));
+                        if(bytes<=0)break;
+                        const auto samples=static_cast<size_t>(bytes)/sizeof(std::int16_t);
+                        const auto n=std::min(samples,pcm.size());
+                        std::move(pcm.begin()+n,pcm.end(),pcm.begin());
+                        for(size_t i=0;i<n;++i)pcm[pcm.size()-n+i]=incoming[samples-n+i]/32768.0f;
+                        received=true;
+                    }
+                    if(received){lastPcm=now;if(measuring)++audioFrames;}
+                    else if(now-lastPcm>std::chrono::milliseconds(300))pcm.fill(0);
+                }
+                projectm_pcm_add_float(pm,pcm.data(),pcm.size(),PROJECTM_MONO);
                 projectm_opengl_render_frame(pm);
                 timer.finish();
                 if(failed)throw std::runtime_error("Native preset render failed");
@@ -148,11 +195,12 @@ int main(int argc,char** argv){
             int major=0,minor=0,patch=0;projectm_get_version_components(&major,&minor,&patch);
             std::cout<<std::fixed<<std::setprecision(2)<<"{\"engine\":\"native\",\"library\":\""<<major<<'.'<<minor<<'.'<<patch
                 <<"\",\"gl_profile\":\""<<(gles?"GLES 3.0":"GL 3.3")<<"\",\"gpu\":"<<quoted(gpu)<<",\"width\":"<<w<<",\"height\":"<<h<<",\"target_fps\":"<<fps
-                <<",\"frames\":"<<count<<",\"seconds\":"<<elapsed<<",\"fps\":"<<num(count/elapsed)
+                <<",\"frames\":"<<count<<",\"audio_frames\":"<<audioFrames<<",\"live\":"<<(live?"true":"false")<<",\"seconds\":"<<elapsed<<",\"fps\":"<<num(count/elapsed)
                 <<",\"frame_p95\":"<<num(p95(intervals))<<",\"cpu_p95\":"<<num(p95(cpu))
                 <<",\"gpu_p95\":"<<num(p95(timer.times))<<",\"gpu_samples\":"<<timer.times.size()
-                <<",\"load_ms\":"<<num(loadMs)<<",\"first_frame_ms\":"<<num(firstFrameMs)<<",\"heap_mb\":null}\n";
+                <<",\"soft_switch_submit_ms\":"<<num(switchMs)<<",\"load_ms\":"<<num(loadMs)<<",\"first_frame_ms\":"<<num(firstFrameMs)<<",\"heap_mb\":null}\n";
         }
         cleanup();return 0;
     } catch(const std::exception& error){std::cerr<<error.what()<<"\n";cleanup();return 1;}
 }
+

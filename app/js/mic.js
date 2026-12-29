@@ -126,3 +126,50 @@ export async function openMic(wanted) {
   track.onended = () => mic.onlost?.();
   return mic;
 }
+
+
+// Optional Pi capture service. Use the same listener and follower as WebAudio,
+// but microphone ownership (and its rolling clip buffer) survives the kiosk.
+export async function openServiceMic() {
+  const response=await fetch("/api/audio/status",{signal:AbortSignal.timeout(1800)});
+  if(!response.ok)throw Error("Independent capture unavailable");
+  const status=await response.json();
+  if(!status.ready||status.rate!==48000)throw Error("Independent capture not ready");
+  const listener=Listener(status.rate);
+  let stopped=false, timer, since=0, generation=null, last=performance.now(), health="receiving";
+  const mic={listener,capture:"PipeWire service",name:"Independent PipeWire microphone",
+    id:"pipewire-service",list:[],onlost:null,get health(){return health;},
+    async clip(seconds){
+      const started=performance.now()/1000;
+      const reply=await fetch("/api/audio/clip?seconds="+Math.ceil(seconds),{signal:AbortSignal.timeout(3000)});
+      if(!reply.ok)throw Error("Not enough fresh microphone audio");
+      const wav=await reply.arrayBuffer(),duration=(wav.byteLength-44)/32000;
+      if(duration<2.8)throw Error("Not enough fresh microphone audio");
+      return {wav,duration,from:started-duration};
+    },
+    close(){stopped=true;clearTimeout(timer);}
+  };
+  async function poll(){
+    if(stopped)return;
+    try {
+      const reply=await fetch("/api/audio/pcm?since="+since,{signal:AbortSignal.timeout(1500)});
+      if(!reply.ok)throw Error("Capture unavailable");
+      const data=await reply.arrayBuffer();
+      if(stopped)return;
+      if(data.byteLength<16||(data.byteLength-16)%2)throw Error("Invalid PCM response");
+      const view=new DataView(data),sequence=Number(view.getBigUint64(0)),epoch=Number(view.getBigUint64(8));
+      if(generation!==null&&(generation!==epoch||sequence<since)){
+        stopped=true;mic.onlost?.();return;
+      }
+      const n=(data.byteLength-16)/2,samples=new Float32Array(n);
+      for(let i=0;i<n;i++)samples[i]=view.getInt16(16+i*2,true)/32768;
+      since=sequence;generation=epoch;
+      if(n){listener.push(samples);last=performance.now();health="receiving";}
+    } catch {health="reconnecting";}
+    if(stopped)return;
+    if(performance.now()-last>12000){stopped=true;mic.onlost?.();return;}
+    timer=setTimeout(poll,80);
+  }
+  timer=setTimeout(poll,0);
+  return mic;
+}

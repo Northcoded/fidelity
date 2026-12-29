@@ -146,6 +146,22 @@ class PretendPi(unittest.TestCase):
         self.assertNotIn("Git cache is locked", self.fidelity("update"))
         self.assertTrue(lock.exists())
 
+    def test_safe_trial_and_repair_before_proof(self):
+        base=self.home/".local/share/fidelity"
+        self.assertTrue(json.loads(self.get("/api/kiosk-startup"))["trial"])
+        unit=self.home/".config/systemd/user/fidelity-tv.service"
+        unit.write_text("[Service]\nRestart=always\n")
+        script=base/"current/pi/fidelity.py"
+        self.assertIn("Safe startup is on",self.fidelity("repair-kiosk","--safe",script=script))
+        self.assertIn("StartLimitBurst=4",unit.read_text())
+        self.assertIn("tv-exit",unit.read_text())
+        self.assertTrue(json.loads(self.get("/api/kiosk-startup"))["safe"])
+        self.page_says(self.running(),ok=True,kiosk=True)
+        self.fidelity("update")
+        self.assertFalse(json.loads(self.get("/api/kiosk-startup"))["trial"])
+        self.assertIn("Safe startup is off",self.fidelity("repair-kiosk","--normal",script=script))
+        self.assertFalse(json.loads(self.get("/api/kiosk-startup"))["safe"])
+
     def test_proven_release_reconciles_units_from_older_updater(self):
         self.page_says(self.first, ok=True)
         self.fidelity("update")
@@ -311,3 +327,4 @@ class CoverNames(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

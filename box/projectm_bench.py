@@ -13,10 +13,12 @@ import sys
 import tempfile
 import time
 import uuid
+import threading
+import struct
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from box import projectm, bench_protocol as protocol
+from box import projectm, bench_protocol as protocol, projectm_textures, preset_catalog, audio_service
 from box.projectm_recovery import Recovery
 
 
@@ -85,13 +87,54 @@ def browser_bench(state, config, env, work, port):
             (state/name).unlink(missing_ok=True)
 
 
-def native_bench(binary, text, config, env, work):
+def native_bench(binary, text, config, env, work, state):
     path = work / "selected.milk"
     path.write_text(text, encoding="utf-8")
-    output = subprocess.run([str(binary),str(path),str(config["height"]),str(config["seconds"]),str(config["fps"]),* (["gles"] if config.get("gles") else [])],
-                            capture_output=True, text=True, env=env, timeout=config["seconds"]+45, check=True)
-    # Native projectM may log to stdout. The runner's final line is JSON.
-    return json.loads(output.stdout.strip().splitlines()[-1])
+    command=[str(binary),str(path),str(config["height"]),str(config["seconds"]),str(config["fps"]),
+             *(["gles"] if config.get("gles") else [])]
+    if config.get("next_text"):
+        next_path=work/"next.milk";next_path.write_text(config["next_text"],encoding="utf-8")
+        command.extend(["--next",str(next_path)])
+    texture_report=None
+    if config.get("textures"):
+        texture_report=projectm_textures.stage(state,work/"textures",
+            preset_catalog.analyze("","",text+"\n"+config.get("next_text",""))["textures"])
+        command.extend(["--textures",str(work/"textures")])
+    if not config.get("live"):
+        output=subprocess.run(command,capture_output=True,text=True,env=env,
+                              timeout=config["seconds"]+45,check=True)
+        sample=json.loads(output.stdout.strip().splitlines()[-1])
+    else:
+        # Live experiment uses the capture owner's memory, never opens a second mic.
+        status=json.loads(audio_service.query(state/audio_service.SOCKET,"status"))
+        if not status.get("ready"):raise RuntimeError("Independent audio service not ready")
+        command.append("--live")
+        stop=threading.Event()
+        with tempfile.TemporaryFile() as log,tempfile.TemporaryFile() as err:
+            proc=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=log,stderr=err,
+                                  env=env,start_new_session=True)
+            os.set_blocking(proc.stdin.fileno(),False)
+            def pump():
+                since=0
+                while not stop.wait(.02):
+                    try:
+                        data=audio_service.query(state/audio_service.SOCKET,f"pcm {since}")
+                        if len(data)>16:
+                            since=struct.unpack_from(">Q",data)[0]
+                            # Bounded, newest 512 samples. Drop on pipe backpressure.
+                            try:os.write(proc.stdin.fileno(),data[-min(1024,len(data)-16):])
+                            except BlockingIOError:pass
+                    except (OSError,ValueError):pass
+            thread=threading.Thread(target=pump,daemon=True);thread.start()
+            try:
+                proc.wait(timeout=config["seconds"]+45)
+                if proc.returncode:
+                    err.seek(0);raise RuntimeError(err.read(2000).decode(errors="replace") or "Native renderer failed")
+                log.seek(0);sample=json.loads(log.read().decode().strip().splitlines()[-1])
+            finally:
+                stop.set();stop_process(proc);thread.join(timeout=3);proc.stdin.close()
+    if texture_report is not None:sample["texture_budget"]=texture_report
+    return sample
 
 
 def main():
@@ -105,7 +148,12 @@ def main():
     p.add_argument("--port",type=int,default=8080)
     p.add_argument("--native-binary",type=Path,help="use an already-built benchmark binary")
     p.add_argument("--gles",action="store_true",help="native library was built with ENABLE_GLES=ON")
+    p.add_argument("--textures",action="store_true",help="enable bounded native-only external textures")
+    p.add_argument("--live",action="store_true",help="native-only live PCM from fidelity-audio")
+    p.add_argument("--next-index",type=int,help="native-only opt-in one-second projectM soft cut to another safe ZIP preset")
     args=p.parse_args()
+    if (args.textures or args.live or args.next_index is not None) and args.engine!="native":
+        p.error("--textures, --live and --next-index require --engine native (not comparable to silent browser runs)")
     # This is an experiment, not a second always-on renderer. The operator
     # deliberately stops and later restarts the TV; normal playback is untouched.
     active=subprocess.run(["systemctl","--user","is-active","--quiet","fidelity-tv.service"],capture_output=True)
@@ -119,7 +167,14 @@ def main():
     recovery=Recovery(args.state).status()
     if recovery.get("safe") or key in recovery.get("suspects",{}):
         p.exit(2,"Preset quarantined or cooldown active. Choose a different preset when safe.\n")
-    config={"height":args.height,"width":round(args.height*16/9),"seconds":args.seconds,"fps":args.fps,"text":text,"gles":args.gles}
+    config={"height":args.height,"width":round(args.height*16/9),"seconds":args.seconds,"fps":args.fps,"text":text,"gles":args.gles,"textures":args.textures,"live":args.live}
+    if args.next_index is not None:
+        if args.seconds<6:p.error("--next-index requires at least 6 seconds")
+        next_entry=pack.read(args.next_index)
+        if not next_entry:p.error("Next preset not found")
+        next_key=hashlib.sha256(next_entry[1].encode()).hexdigest()
+        if next_key in recovery.get("suspects",{}):p.error("Next preset quarantined")
+        config["next_text"]=next_entry[1]
     engines=("main","worker","native") if args.engine=="all" else (args.engine,)
     results=[]
     args.state.mkdir(parents=True,exist_ok=True)
@@ -133,7 +188,7 @@ def main():
                 if engine=="native":
                     binary=args.native_binary.resolve() if args.native_binary else work/"projectm-native"
                     if not args.native_binary:build_native(binary)
-                    sample=native_bench(binary,text,config,env,work)
+                    sample=native_bench(binary,text,config,env,work,args.state)
                 else:sample=browser_bench(args.state,{**config,"engine":engine},env,work,args.port)
             except (RuntimeError,OSError,subprocess.SubprocessError,ValueError) as error:
                 sample={"engine":engine,"error":str(error)}
@@ -142,7 +197,7 @@ def main():
             # Do not keep exercising a preset after a possible driver failure.
             if "error" in sample:break
         result={"preset":name,"key":key,"index":args.index,"height":args.height,"target_fps":args.fps,
-                "warmup_seconds":2,"input":"512 silent mono samples per submitted frame","results":results}
+                "warmup_seconds":2,"next_index":args.next_index,"input":"live independent PipeWire PCM" if args.live else "512 silent mono samples per submitted frame","results":results}
         protocol.write(args.state/"projectm-bench-last.json",result)
         print(json.dumps(result,indent=2))
     return 1 if any("error" in r for r in results) else 0
@@ -150,3 +205,4 @@ def main():
 
 if __name__=="__main__":
     sys.exit(main())
+

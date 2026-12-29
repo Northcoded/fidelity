@@ -1,7 +1,7 @@
 // The host: starts the microphone, runs one scene at a time, keeps it smooth, and handles the remote.
 import { load, setOf, SETS } from "./scenes/index.js";
 import { profile, quality } from "./performance.js";
-import { openMic } from "./mic.js";
+import { openMic, openServiceMic } from "./mic.js";
 import { openDemo, demoNames } from "./demo.js";
 import { follow, fromServer } from "./names.js";
 import { playHistory } from "./play-history.js";
@@ -37,8 +37,14 @@ const saved = {
   },
 };
 
-// Is this a Pi, or a computer without a graphics card? Then it gets the lighter version of everything.
-const gpu = graphics();
+// Prove that a release can reach the TV before trusting the previously saved
+// GPU-heavy visual. This also protects upgrades launched by an older CLI.
+const kioskLocal=params.has("pi")&&["localhost","127.0.0.1"].includes(location.hostname);
+const startup=kioskLocal?await fetch("/api/kiosk-startup",{signal:AbortSignal.timeout(2000)})
+  .then(r=>r.ok?r.json():{}).catch(()=>({})): {};
+const safeBoot=kioskLocal&&(params.has("safe")||startup.safe===true||startup.trial===true);
+// Don't create even a probe WebGL context during a safe boot.
+const gpu = safeBoot?"Safe startup · VU":graphics();
 const modest = !params.has("strong") && (params.has("pi") || /V3D|VideoCore|llvmpipe|SwiftShader|Mali/i.test(gpu));
 function graphics() {
   const gl = document.createElement("canvas").getContext("webgl"),
@@ -62,7 +68,7 @@ const timing = benchmark(saved, version), vinyl = sides(saved);
 for (const [id, row] of Object.entries(timing.data.rows)) {
   if (!id.startsWith("acid:") && row?.fps < 19 && id !== "vu" && (row.height <= 360 || scenes.find(s => s.id === id)?.fixed)) skipped.add(id);
 }
-let sweep = null, autoTried = false;
+let sweep = null, autoTried = safeBoot;
 const options = { "Now playing": ["Automatic", "Periodic", "Always", "Minimal"], "Idle": ["Clock", "Black", "Visual"], "Reference sync": ["Off", "Named tracks", "Manual"] };
 const settings = Object.fromEntries(Object.entries(options).map(([key, values]) => {
   const old = saved.get(key);
@@ -92,13 +98,13 @@ let records = [];
 let live = null; // the running scene: { scene, run, canvas, height }
 let wantScene = Math.max(
   0,
-  scenes.findIndex((s) => s.id === (params.get("scene") || saved.get("scene") || (params.has("pi") && "feedback-afterglow"))),
+  scenes.findIndex((s) => s.id === (safeBoot ? "vu" : params.get("scene") || saved.get("scene") || (params.has("pi") && "feedback-afterglow"))),
 );
 let wantRecord = saved.get("record"); // a cover's address, "none", or null when never chosen
 let details = saved.get("details") ?? false;
 let wantTheme = saved.get("theme") || "auto";
 let wantLyrics = saved.get("lyrics") ?? true;
-let directing = saved.get("directing") ?? true; // may the visual change by itself?
+let directing = safeBoot ? false : saved.get("directing") ?? true; // may the visual change by itself?
 let naming = { allowed: false, ready: false, problem: "" }; // may records be named? allowed is null until someone is asked
 let source = null; // who answers questions about the music: the server, or the pretend record
 let historyEnabled = saved.get("listening-history") === true;
@@ -816,7 +822,10 @@ async function listen({ demo = false, learn = false, mic = saved.get("mic") } = 
   screen(demo ? "Starting" : "Waiting for the microphone", demo ? "" : "If the browser asks, choose Allow.");
   let opened;
   try {
-    opened = demo ? openDemo() : await openMic(mic);
+    if(demo)opened=openDemo();
+    else if(params.has("pi")&&["localhost","127.0.0.1"].includes(location.hostname))
+      opened=await openServiceMic().catch(()=>openMic(mic==="pipewire-service"?null:mic));
+    else opened=await openMic(mic==="pipewire-service"?null:mic);
   } catch (e) {
     if (mine !== attempt) return;
     if (e.name === "NeedsKey")
@@ -1260,3 +1269,4 @@ else {
   window.booted = true;
   beat();
 }
+

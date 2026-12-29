@@ -39,6 +39,7 @@ from box.reference import read_reference
 from box.performance import PerformanceLog
 from box.gpu_profile import GPUProfileLog
 from box import bench_protocol
+from box import audio_service
 
 # Behind a reverse proxy, say which address it has: FIDELITY_NAMES=fidelity.example.com
 OUR_NAMES = {"localhost", "127.0.0.1", *os.environ.get("FIDELITY_NAMES", "").replace(",", " ").lower().split()}
@@ -179,6 +180,29 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
             if not self.local():
                 return self.reply({"error": "Open Fidelity on localhost"}, status=403)
             path = unquote(urlsplit(self.path).path)
+            if path in ("/api/audio/status", "/api/audio/pcm", "/api/audio/clip"):
+                if not self.kiosk_local():
+                    return self.reply({"error":"Kiosk only"},status=403)
+                q=dict(parse_qsl(urlsplit(self.path).query))
+                try:
+                    command="status"
+                    if path.endswith("/pcm"):command=f"pcm {max(0,int(q.get('since',0)))}"
+                    if path.endswith("/clip"):command=f"clip {max(3,min(12,int(q.get('seconds',6))))}"
+                    data=audio_service.query(state/audio_service.SOCKET,command)
+                    mime="application/json" if command=="status" else "audio/wav" if command.startswith("clip") else "application/octet-stream"
+                    return self.reply(data,mime,status=200 if data else 503)
+                except (OSError,ValueError,OverflowError):
+                    return self.reply({"error":"Independent capture unavailable"},status=503)
+            if path == "/api/kiosk-startup":
+                if not self.kiosk_local():
+                    return self.reply({"error":"Kiosk only"},status=403)
+                try:
+                    release=json.loads((state/"state.json").read_text())
+                    if not isinstance(release,dict):release={}
+                except (OSError,ValueError):release={}
+                safe=(state/"safe-kiosk").exists()
+                trial=bool(release.get("activated") and release.get("good")!=watcher.version)
+                return self.reply({"safe":safe,"trial":trial})
             if path == "/api/projectm/bench":
                 token=dict(parse_qsl(urlsplit(self.path).query)).get("token")
                 config=bench_protocol.request(state,token) if self.kiosk_local() else None
@@ -420,3 +444,4 @@ if __name__ == "__main__":
         serve(options.app, options.covers, options.state, options.port, host=options.host, phone_port=options.phone_port).serve_forever()
     except KeyboardInterrupt:
         pass
+
