@@ -7,6 +7,7 @@
   fidelity rollback     go back to the last version that worked
   fidelity restart      check for updates and restart Fidelity on the TV
   fidelity logs         follow the logs
+  fidelity projectm     report suspected presets (--reset to retry them)
   fidelity performance  daily render metrics (--days 7 --json for export)
   fidelity plays        local listening counts (--days 30 --json for export)
   fidelity uninstall    remove it (your covers stay)
@@ -19,6 +20,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -37,6 +39,7 @@ SOURCE = os.environ.get("FIDELITY_SOURCE", "https://github.com/Northcoded/fideli
 BRANCH = os.environ.get("FIDELITY_BRANCH", "main")
 PORT = int(os.environ.get("FIDELITY_PORT", "8080"))
 PATIENCE = 180  # seconds a page may stay silent before the version is blamed
+TV_PATIENCE = 45  # separate from release rollback
 
 
 def run(*command, **options):
@@ -165,30 +168,95 @@ def displays():
             if f.read_text().strip() == "connected"]
 
 
+def projectm_recovery():
+    # The CLI is installed outside the release; share the server's on-disk
+    # recorder and lock even if the HTTP server itself is unavailable.
+    root = str(CURRENT.resolve())
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from box.projectm_recovery import Recovery
+    return Recovery(STATE)
+
+
+def end_projectm(reason=None):
+    try:
+        projectm_recovery().end(reason)
+    except (OSError, ImportError, ValueError, KeyError) as error:
+        say(f"projectM recovery log unavailable: {error}")
+
+
+def tv_begin():
+    # A power loss or an intentional stop is not evidence against a preset.
+    end_projectm()
+    save("kiosk-start.json", {"time": time.time()})
+
+
+def tv_exit():
+    result = os.environ.get("SERVICE_RESULT", "")
+    # systemd sets SERVICE_RESULT=success for an ordinary requested stop.
+    end_projectm("kiosk service: " + result if result and result != "success" else None)
+
+
 def monitor():
-    """Run from the existing minute timer. Never boot a kiosk in an SSH-only session."""
+    """Independent timer: detect a frozen page or failed service, never an intentional stop."""
     now = time.time()
     old = load("monitor.json")
     try:
         connected = displays()
     except OSError:
         return
-    if systemctl("is-active", "--quiet", "fidelity-tv.service").returncode != 0:
+    if not connected:
+        # Remember the HDMI state even through a disconnect, but never launch
+        # a browser without a display.
+        if old.get("connected") != []:
+            save("monitor.json", {**old, "connected": []})
         return
+    active = systemctl("is-active", "--quiet", "fidelity-tv.service").returncode == 0
+    failed = not active and systemctl("is-failed", "--quiet", "fidelity-tv.service").returncode == 0
+    if not active and not failed:
+        return
+    if current() != load("state.json").get("good") or (STATE / "preview").exists():
+        return  # leave release tests and updates to the updater
     since = old.get("since", now)
-    page = load("heartbeat.json")
-    last = max(since, page.get("time", 0), old.get("restart", 0))
-    returned = connected and old.get("connected") == []
-    stalled = connected and now - last > PATIENCE and current() == load("state.json").get("good")
-    if returned or (stalled and old.get("attempts", 0) < 2):
-        say("HDMI returned." if returned else "TV page stopped responding.")
-        old.update(restart=now, attempts=old.get("attempts", 0) + 1)
-        systemctl("try-restart", "fidelity-tv.service")
-    elif now - page.get("time", 0) < 30:
+    page = load("kiosk-heartbeat.json")
+    # Legacy pages (e.g. during migration) can still be monitored until the
+    # first dedicated kiosk heartbeat arrives.
+    if not page:
+        page = load("heartbeat.json")
+    reported = page.get("time", 0)
+    last_restart = old.get("restart", 0)
+    booted = load("kiosk-start.json").get("time", 0)
+    fresh = reported > max(last_restart, booted) and now - reported < 30 and page.get("frame_age", 0) < TV_PATIENCE * 1000
+    if active and fresh:
         old["attempts"] = 0
-    snapshot = {**old, "since": since, "connected": connected}
-    if snapshot != load("monitor.json"):
-        save("monitor.json", snapshot)
+    returned = old.get("connected") == []
+    stalled = now - max(since, reported, last_restart, booted) > TV_PATIENCE
+    frozen = page.get("frame_age", 0) > TV_PATIENCE * 1000 and reported > booted and now - last_restart > TV_PATIENCE
+    # A failed unit was started previously by the graphical session. Require
+    # a retained display environment; never start the kiosk from SSH alone.
+    if failed:
+        env = systemctl("show-environment").stdout
+        if not any(line.startswith(("WAYLAND_DISPLAY=", "DISPLAY=")) for line in env.splitlines()):
+            return
+    problem = failed or stalled or frozen
+    retry_due = not last_restart or now - last_restart > TV_PATIENCE
+    if (returned and active and now-booted > TV_PATIENCE) or (problem and retry_due and old.get("attempts", 0) < 2):
+        why = "HDMI returned" if returned and active else "Kiosk service failed" if failed else "TV page stopped responding"
+        say(why + ".")
+        if not (returned and active):
+            end_projectm(why)
+        old.update(restart=now, attempts=old.get("attempts", 0) + 1)
+        # Save the attempt before invoking systemd, including when restart fails.
+        save("monitor.json", {**old, "since": since, "connected": connected})
+        if failed:
+            systemctl("reset-failed", "fidelity-tv.service")
+            systemctl("start", "fidelity-tv.service")
+        else:
+            systemctl("try-restart", "fidelity-tv.service")
+    else:
+        snapshot = {**old, "since": since, "connected": connected}
+        if snapshot != load("monitor.json"):
+            save("monitor.json", snapshot)
 
 
 def unpack(archive, version):
@@ -252,7 +320,6 @@ def update(repair=False, restarting=False):
     if not repair:
         if not restarting:
             judge()
-            monitor()
         elif load("heartbeat.json").get("version") == current():
             # A missing report at boot doesn't mean the TV failed to start.
             page = load("heartbeat.json")
@@ -330,10 +397,31 @@ WantedBy=timers.target
 """
 TV = """[Unit]
 Description=Fidelity on the TV
+StartLimitIntervalSec=90
+StartLimitBurst=4
 [Service]
+ExecStartPre=/usr/bin/python3 %h/.local/bin/fidelity tv-begin
 ExecStart=/usr/bin/python3 %h/.local/bin/fidelity tv
 Restart=always
 RestartSec=5
+TimeoutStopSec=10
+ExecStopPost=/usr/bin/python3 %h/.local/bin/fidelity tv-exit
+"""
+WATCHDOG = """[Unit]
+Description=Fidelity TV recovery
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/bin/fidelity watch-tv
+TimeoutStartSec=30
+"""
+WATCHDOG_TIMER = """[Unit]
+Description=Check the Fidelity TV every 15 seconds
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=15
+AccuracySec=2
+[Install]
+WantedBy=timers.target
 """
 DESKTOP = """[Desktop Entry]
 Type=Application
@@ -359,9 +447,11 @@ def write(path, text, mode=None):
 def setup():
     """This command and the services, from the release that is running. Safe to repeat."""
     write(COMMAND, (CURRENT / "pi/fidelity.py").read_text(), 0o755)
-    units = {"fidelity-web.service": WEB, "fidelity-update.service": UPDATE, "fidelity-update.timer": TIMER, "fidelity-tv.service": TV}
+    units = {"fidelity-web.service": WEB, "fidelity-update.service": UPDATE, "fidelity-update.timer": TIMER, "fidelity-tv.service": TV,
+             "fidelity-watchdog.service": WATCHDOG, "fidelity-watchdog.timer": WATCHDOG_TIMER}
     if any([write(UNITS / name, text) for name, text in units.items()]):
         systemctl("daemon-reload")
+    systemctl("enable", "--now", "fidelity-watchdog.timer")
     write(AUTOSTART, DESKTOP.format(command=COMMAND))
     COVERS.mkdir(exist_ok=True)
 
@@ -426,12 +516,35 @@ def tv():
         sys.exit("Chromium isn't installed.")
     if not server_answers(current() or "", 30):
         sys.exit("Fidelity server not ready. Retrying.")
-    os.execv(browser, [browser, "--kiosk", "--no-first-run", "--noerrdialogs", "--disable-session-crashed-bubble", "--password-store=basic",
-        "--autoplay-policy=no-user-gesture-required", f"--user-data-dir={BASE / 'chromium'}", f"http://localhost:{PORT}/?listen&pi"])  # fmt: skip
+    # Keep a tiny supervisor as the service's main process. Even a Chromium
+    # exit code of zero is unexpected unless systemd asked us to stop.
+    stopping, child = False, None
+
+    def stop(signum, _frame):
+        nonlocal stopping
+        stopping = True
+        if child is not None and child.poll() is None:
+            try:
+                child.send_signal(signum)
+            except ProcessLookupError:
+                pass
+
+    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        child = subprocess.Popen([browser, "--kiosk", "--no-first-run", "--noerrdialogs", "--disable-session-crashed-bubble", "--password-store=basic",
+            "--autoplay-policy=no-user-gesture-required", f"--user-data-dir={BASE / 'chromium'}", f"http://localhost:{PORT}/?listen&pi"])  # fmt: skip
+        if stopping:
+            stop(signal.SIGTERM, None)
+        result = child.wait()
+        if not stopping:
+            sys.exit(f"Chromium exited unexpectedly ({result}).")
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def status():
-    state, page = load("state.json"), load("heartbeat.json")
+    state, page = load("state.json"), load("kiosk-heartbeat.json") or load("heartbeat.json")
     version = current() or "nothing"
     seen = time.time() - page.get("time", 0)
     say(f"Version   {version if version.startswith('preview') else version[:8]}{' (proven)' if version == state.get('good') else ''}")
@@ -441,6 +554,12 @@ def status():
         say("HDMI      " + (", ".join(displays()) or "no display detected"))
     except OSError:
         pass
+    recovery = load("projectm-recovery.json")
+    if recovery.get("last_fault"):
+        fault = recovery["last_fault"]
+        say(f"projectM  {len(recovery.get('suspects', {}))} suspect preset(s); last: {fault['entry']['name']} ({fault['reason']})")
+    if recovery.get("safe_until", 0) > time.time():
+        say("projectM  recovery cooldown active; VU fallback, see fidelity projectm")
     if seen > 60:
         active = systemctl("is-active", "--quiet", "fidelity-tv.service").returncode == 0
         return say("TV        browser running, no recent page report" if active else "TV        kiosk stopped")
@@ -449,6 +568,9 @@ def status():
     if page.get("idle"):
         say("Display   idle")
     say(f"TV        {page.get('fps')} fps, {page.get('scene')} at {page.get('height')}p")
+    if page.get("projectm"):
+        pm = page["projectm"]
+        say(f"Preset    {pm.get('preset')} · {pm.get('loads')} loads · WASM heap {pm.get('heap_mb')} MiB")
     if page.get("frame_p95"):
         say(f"Frames    p95 {page['frame_p95']} ms, worst {page['frame_max']} ms")
     if page.get("remote_frame") is not None:
@@ -469,8 +591,8 @@ def status():
 
 
 def uninstall():
-    systemctl("disable", "--now", "fidelity-update.timer", "fidelity-tv.service", "fidelity-web.service")
-    for name in ("fidelity-web.service", "fidelity-update.service", "fidelity-update.timer", "fidelity-tv.service"):
+    systemctl("disable", "--now", "fidelity-watchdog.timer", "fidelity-update.timer", "fidelity-tv.service", "fidelity-web.service")
+    for name in ("fidelity-web.service", "fidelity-update.service", "fidelity-update.timer", "fidelity-tv.service", "fidelity-watchdog.service", "fidelity-watchdog.timer"):
         (UNITS / name).unlink(missing_ok=True)
     systemctl("daemon-reload")
     for path in (AUTOSTART, COMMAND):
@@ -492,7 +614,7 @@ def rollback():
 
 def doctor():
     """Read-only, usable over SSH, even when the desktop tools are absent."""
-    page = load("heartbeat.json")
+    page = load("kiosk-heartbeat.json") or load("heartbeat.json")
     age = time.time() - page.get("time", 0)
     say("Release   " + (current() or "none")[:8])
     if age <= 60:
@@ -553,8 +675,22 @@ def main():
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "tv":
         return tv()
+    if command == "tv-begin":
+        return tv_begin()
+    if command == "tv-exit":
+        return tv_exit()
+    if command == "watch-tv":
+        return monitor()
+    if command == "projectm":
+        recovery = projectm_recovery()
+        if "--reset" in sys.argv[2:]:
+            recovery.reset()
+            say("projectM suspects and cooldown cleared.")
+        else:
+            say(json.dumps(recovery.status(), indent=2))
+        return
     if command == "logs":
-        os.execvp("journalctl", ["journalctl", "--user", "-f", "-n", "50", "-u", "fidelity-web", "-u", "fidelity-update", "-u", "fidelity-tv"])
+        os.execvp("journalctl", ["journalctl", "--user", "-f", "-n", "50", "-u", "fidelity-web", "-u", "fidelity-update", "-u", "fidelity-tv", "-u", "fidelity-watchdog"])
     if command == "doctor":
         return doctor()
     if command == "status":

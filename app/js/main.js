@@ -375,8 +375,9 @@ function wanted() {
 // needle: the record has just started, so the scene may make an entrance
 function recoverScene(scene, error) {
   console.warn(scene.name, error);
+  if (live?.scene === scene) live.run.fault?.(error);
   skipped.add(scene.id);
-  const safe = ["turntable", "vu"].map(id => scenes.find(s => s.id === id))
+  const safe = (scene.id === "projectm" ? ["vu", "turntable"] : ["turntable", "vu"]).map(id => scenes.find(s => s.id === id))
     .find(s => s && !skipped.has(s.id));
   if (!safe) {
     resetSession();
@@ -421,6 +422,7 @@ function show(needle = false) {
       palette: record?.palette || HOUSE,
       record,
       saved,
+      kiosk: params.has("pi") && ["localhost", "127.0.0.1"].includes(location.hostname),
       rich: !modest,
       pace: theme().pace,
     });
@@ -1063,6 +1065,9 @@ function beat() {
   const l = input?.listener;
   const body = {
     version,
+    kiosk: params.has("pi"),
+    frame_age: live && !idle && !document.hidden && lastDraw ? Math.round(performance.now()-lastDraw) : undefined,
+    projectm: live?.run.diagnostics?.(),
     ok: true,
     idle,
     ...stats.report(), gpu, display: innerWidth+"×"+innerHeight+" @"+devicePixelRatio,

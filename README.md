@@ -240,6 +240,37 @@ The server indexes up to 20,000 .milk members up to 512,000 bytes each.
 Only category counts and the selected preset are requested. Use trusted packs.
 Restart both services after replacing the archive.
 
+**Pi crash recovery.** Preset changes are coalesced (at least 750 ms apart),
+and the kiosk writes the incoming and previous preset identities to local state
+before entering WASM. If Chromium exits unexpectedly, loses its graphics context,
+or the watchdog detects a stalled page, the active preset is marked *suspect* and
+skipped by its content hash on subsequent rotations. This does not prove the
+preset caused the crash. Two recorded failures within 10 minutes pause projectM
+for 30 minutes and use the lightweight VU fallback when projectM is selected.
+Ordinary stops, scene changes and requested restarts do not mark suspects.
+
+The separate 15-second TV watchdog can recover a failed systemd unit or a silent
+kiosk (45-second timeout, at most two watchdog restarts until a fresh report).
+Systemd also limits rapid service starts to four per 90 seconds. The watchdog
+does not start a deliberately stopped service or a kiosk without a display.
+The updater still manages release rollback independently.
+
+```sh
+~/.local/bin/fidelity status
+~/.local/bin/fidelity projectm          # local flight recorder and suspect history
+~/.local/bin/fidelity projectm --reset  # retry suspect presets / end cooldown
+~/.local/bin/fidelity doctor            # display, GPU, temperature and frame timing
+```
+
+The recorder keeps at most 256 suspect identities and 20 fault reports locally.
+Its WASM heap metric is not GPU memory. If the Pi reports a V3D hang or an HDMI
+4K clock warning, try setting the desktop display to 1920×1080 at 60 Hz using
+the Pi's display settings, then compare stability before changing boot settings.
+Adaptive visual resolution is separate from the physical HDMI output mode.
+No OS settings are changed by Fidelity's recovery mechanism. A kernel-level
+GPU fault may still need a reboot; watchdog recovery is not a driver fix.
+
+
 Four original presets are built in. To test your own trusted MilkDrop files,
 copy a small selection to the Pi and restart the TV service.
 

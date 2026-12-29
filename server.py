@@ -31,6 +31,7 @@ from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from box import remote
 from box import projectm
+from box.projectm_recovery import Recovery
 from box.depth import Depth
 from box.names import Names
 from box.phones import Phones
@@ -144,6 +145,7 @@ def picture(app, covers, state, path):
 def make_handler(app, covers, state, watcher, names, tv, phones, depth):
     performance = PerformanceLog(state)
     pack = projectm.Pack(state)
+    recovery = Recovery(state)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -167,10 +169,15 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
             origin = self.headers.get("Origin")
             return host.lower() in OUR_NAMES and (not origin or urlsplit(origin).hostname in OUR_NAMES)
 
+        def kiosk_local(self):
+            return self.client_address[0] in ("127.0.0.1", "::1") and self.headers.get("Host", "").rsplit(":", 1)[0].lower() in ("localhost", "127.0.0.1")
+
         def do_GET(self):
             if not self.local():
                 return self.reply({"error": "Open Fidelity on localhost"}, status=403)
             path = unquote(urlsplit(self.path).path)
+            if path == "/api/projectm/recovery":
+                return self.reply(recovery.status() if self.kiosk_local() else {}, status=200 if self.kiosk_local() else 403)
             if path == "/api/projectm/pack":
                 return self.reply(pack.catalog())
             member = re.fullmatch(r"/api/projectm/pack/([0-9]{1,5})", path)
@@ -235,7 +242,7 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
 
         def do_POST(self):
             size, most = int(self.headers.get("Content-Length") or 0), 2_000_000 if self.path == "/api/identify" else 50_000
-            if not self.local() or size > most or self.path not in ("/api/heartbeat", "/api/identify", "/api/album", "/api/names", "/api/stage", "/api/phones", "/api/confirmed", "/api/listens"):
+            if not self.local() or size > most or self.path not in ("/api/heartbeat", "/api/identify", "/api/album", "/api/names", "/api/stage", "/api/phones", "/api/confirmed", "/api/listens", "/api/projectm/recovery"):
                 self.close_connection = True
                 return self.reply({"error": "Not found"}, status=404)
             body = self.rfile.read(size)
@@ -247,6 +254,15 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
                     raise ValueError
             except ValueError:
                 return self.reply({"error": "Not JSON"}, status=400)
+            if self.path == "/api/projectm/recovery":
+                if not self.kiosk_local():
+                    return self.reply({"error": "Kiosk only"}, status=403)
+                try:
+                    return self.reply(recovery.event(sent))
+                except ValueError as problem:
+                    return self.reply({"error": str(problem)}, status=400)
+                except OSError:
+                    return self.reply({"error": "Recovery storage unavailable"}, status=503)
             if self.path in ("/api/confirmed", "/api/listens"):
                 if not names.allowed:
                     return self.reply({"error": "Record naming is off"}, status=403)
@@ -304,6 +320,10 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
             fresh = state / f"heartbeat.{threading.get_ident()}"
             fresh.write_text(json.dumps({**report, "time": time.time(), "remote": tv.get("state"), "remote_used": tv.get("pressed")}))
             os.replace(fresh, state / "heartbeat.json")
+            # A phone or another browser must not mask a wedged TV.
+            if report.get("kiosk") is True and self.kiosk_local():
+                fresh.write_text(json.dumps({**report, "time": time.time()}))
+                os.replace(fresh, state / "kiosk-heartbeat.json")
             try:
                 performance.record(report)
             except (OSError, sqlite3.Error) as problem:
