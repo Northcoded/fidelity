@@ -180,6 +180,28 @@ class PretendPi(unittest.TestCase):
         self.page_says(self.first, ok=True, scene="vu")
         self.assertIn("Synthetic", kiosk.read_text())  # another page cannot mask it
 
+    def test_gpu_profile_and_benchmark_handoff(self):
+        from box import bench_protocol
+        base = f"http://127.0.0.1:{self.port}"
+        state = self.home / ".local/share/fidelity/state"
+        sample = {"key": "a"*64, "engine": "worker", "height": 540, "preset": "Synthetic",
+                  "profile": {"frames": 40, "fps": 30, "cpu_p95": 3}}
+        self.page_says(self.first, ok=True, kiosk=True, projectm=sample, remote_frame=16)
+        rows = json.loads(self.fidelity("gpu", "--json"))
+        self.assertEqual(rows[0]["name"], "Synthetic")
+        self.assertEqual(rows[0]["peaks"]["ui_ms"], 16)
+        self.page_says(self.first, ok=True, kiosk=True, projectm=sample, menu_open=True)
+        self.assertEqual(json.loads(self.fidelity("gpu", "--json"))[0]["samples"], 1)
+        token = "b"*32
+        config = {"token": token, "engine": "worker", "width": 960, "height": 540}
+        bench_protocol.write(state / bench_protocol.REQUEST, config)
+        self.assertEqual(json.loads(self.get("/api/projectm/bench?token="+token)), config)
+        result = {"engine": "worker", "width": 960, "height": 540, "frames": 90}
+        response = urllib.request.urlopen(base+"/api/projectm/bench",
+                   data=json.dumps({"token": token, "result": result}).encode(), timeout=5)
+        self.assertTrue(json.load(response)["ok"])
+        self.assertEqual(bench_protocol.read(state / bench_protocol.RESULT)["result"], result)
+
     def test_performance_cli_reads_heartbeat_history(self):
         self.page_says(self.first, ok=True, fps=26, height=540, scene="acid", music=True,
                        target_fps=30, song="private song")

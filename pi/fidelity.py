@@ -8,6 +8,8 @@
   fidelity restart      check for updates and restart Fidelity on the TV
   fidelity logs         follow the logs
   fidelity projectm     report suspected presets (--reset to retry them)
+  fidelity gpu          local per-preset GPU/render profiler (--json or --sort gpu_p95)
+  fidelity projectm-bench  compare native and browser projectM (opt-in)
   fidelity performance  daily render metrics (--days 7 --json for export)
   fidelity plays        local listening counts (--days 30 --json for export)
   fidelity uninstall    remove it (your covers stay)
@@ -583,7 +585,10 @@ def status():
     say(f"TV        {page.get('fps')} fps, {page.get('scene')} at {page.get('height')}p")
     if page.get("projectm"):
         pm = page["projectm"]
-        say(f"Preset    {pm.get('preset')} · {pm.get('loads')} loads · WASM heap {pm.get('heap_mb')} MiB")
+        say(f"Preset    {pm.get('preset')} · {pm.get('engine', 'main')} · {pm.get('loads')} loads · WASM heap {pm.get('heap_mb')} MiB")
+        if pm.get("profile"):
+            p = pm["profile"]
+            say(f"Render    frame p95 {p.get('frame_p95')} ms · CPU submit {p.get('cpu_p95')} ms · GPU {p.get('gpu_p95') if p.get('gpu_p95') is not None else 'unavailable'} · switch {pm.get('switch_ms')} ms")
     if page.get("frame_p95"):
         say(f"Frames    p95 {page['frame_p95']} ms, worst {page['frame_max']} ms")
     if page.get("remote_frame") is not None:
@@ -708,6 +713,12 @@ def main():
         return doctor()
     if command == "status":
         return status()
+    if command in ("gpu", "projectm-bench"):
+        reporter = CURRENT / ("box/gpu_profile.py" if command=="gpu" else "box/projectm_bench.py")
+        if not reporter.is_file():
+            return say("Profiling is not installed in this release.")
+        extra = ["--port", str(PORT)] if command=="projectm-bench" else []
+        os.execv(sys.executable, [sys.executable, str(reporter), "--state", str(STATE), *extra, *sys.argv[2:]])
     if command in ("performance", "plays"):
         reporter = CURRENT / ("box/performance.py" if command == "performance" else "box/plays.py")
         if not reporter.is_file():

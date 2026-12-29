@@ -37,6 +37,8 @@ from box.names import Names
 from box.phones import Phones
 from box.reference import read_reference
 from box.performance import PerformanceLog
+from box.gpu_profile import GPUProfileLog
+from box import bench_protocol
 
 # Behind a reverse proxy, say which address it has: FIDELITY_NAMES=fidelity.example.com
 OUR_NAMES = {"localhost", "127.0.0.1", *os.environ.get("FIDELITY_NAMES", "").replace(",", " ").lower().split()}
@@ -146,6 +148,7 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
     performance = PerformanceLog(state)
     pack = projectm.Pack(state)
     recovery = Recovery(state)
+    gpu_profiles = GPUProfileLog(state)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -176,6 +179,10 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
             if not self.local():
                 return self.reply({"error": "Open Fidelity on localhost"}, status=403)
             path = unquote(urlsplit(self.path).path)
+            if path == "/api/projectm/bench":
+                token=dict(parse_qsl(urlsplit(self.path).query)).get("token")
+                config=bench_protocol.request(state,token) if self.kiosk_local() else None
+                return self.reply(config or {"error":"No benchmark"},status=200 if config else 404)
             if path == "/api/projectm/recovery":
                 return self.reply(recovery.status() if self.kiosk_local() else {}, status=200 if self.kiosk_local() else 403)
             if path == "/api/projectm/pack":
@@ -242,7 +249,7 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
 
         def do_POST(self):
             size, most = int(self.headers.get("Content-Length") or 0), 2_000_000 if self.path == "/api/identify" else 50_000
-            if not self.local() or size > most or self.path not in ("/api/heartbeat", "/api/identify", "/api/album", "/api/names", "/api/stage", "/api/phones", "/api/confirmed", "/api/listens", "/api/projectm/recovery"):
+            if not self.local() or size > most or self.path not in ("/api/heartbeat", "/api/identify", "/api/album", "/api/names", "/api/stage", "/api/phones", "/api/confirmed", "/api/listens", "/api/projectm/recovery", "/api/projectm/profile", "/api/projectm/bench"):
                 self.close_connection = True
                 return self.reply({"error": "Not found"}, status=404)
             body = self.rfile.read(size)
@@ -254,6 +261,21 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
                     raise ValueError
             except ValueError:
                 return self.reply({"error": "Not JSON"}, status=400)
+            if self.path == "/api/projectm/bench":
+                if not self.kiosk_local():
+                    return self.reply({"error":"Kiosk only"},status=403)
+                try:
+                    ok=bench_protocol.accept(state,sent)
+                    return self.reply({"ok":ok},status=200 if ok else 400)
+                except OSError:
+                    return self.reply({"error":"Benchmark storage unavailable"},status=503)
+            if self.path == "/api/projectm/profile":
+                if not self.kiosk_local():
+                    return self.reply({"error":"Kiosk only"},status=403)
+                try:
+                    return self.reply({"ok":gpu_profiles.record(sent)})
+                except (OSError,sqlite3.Error):
+                    return self.reply({"error":"Profile unavailable"},status=503)
             if self.path == "/api/projectm/recovery":
                 if not self.kiosk_local():
                     return self.reply({"error": "Kiosk only"}, status=403)
@@ -324,6 +346,11 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
             if report.get("kiosk") is True and self.kiosk_local():
                 fresh.write_text(json.dumps({**report, "time": time.time()}))
                 os.replace(fresh, state / "kiosk-heartbeat.json")
+                if not report.get("idle") and not report.get("menu_open"):
+                    try:
+                        gpu_profiles.record(report.get("projectm"), report.get("remote_frame"))
+                    except (OSError,sqlite3.Error):
+                        pass  # Profiling must not interfere with the heartbeat.
             try:
                 performance.record(report)
             except (OSError, sqlite3.Error) as problem:

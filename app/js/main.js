@@ -56,7 +56,7 @@ const depth =
 const scenes = [...await load(!modest, depth)];
 
 const stats = profile(), upgrade = quality();
-let lastDraw = 0, menuFrame = false;
+let lastDraw = 0, menuFrame = false, uiInteractionAt=-Infinity;
 const card = cardTimer(), due = pacer(), skipped = new Set();
 const timing = benchmark(saved, version), vinyl = sides(saved);
 for (const [id, row] of Object.entries(timing.data.rows)) {
@@ -375,6 +375,10 @@ function wanted() {
 // needle: the record has just started, so the scene may make an entrance
 function recoverScene(scene, error) {
   console.warn(scene.name, error);
+  if(live?.scene===scene&&live.run.retryMain?.()) {
+    tip("Dedicated renderer unavailable · Using main thread",3500);
+    return show();
+  }
   if (live?.scene === scene) live.run.fault?.(error);
   skipped.add(scene.id);
   const safe = (scene.id === "projectm" ? ["vu", "turntable"] : ["turntable", "vu"]).map(id => scenes.find(s => s.id === id))
@@ -422,6 +426,7 @@ function show(needle = false) {
       palette: record?.palette || HOUSE,
       record,
       saved,
+      refresh:()=>show(),
       kiosk: params.has("pi") && ["localhost", "127.0.0.1"].includes(location.hostname),
       rich: !modest,
       pace: theme().pace,
@@ -607,11 +612,11 @@ function keepSmooth() {
     return;
   }
   saved.set("height." + (live.scene.engine || live.scene.id), { version, height });
-  if (live.scene.resizes)
-    (Object.assign(live, { height, slow: 0, warm: 3, sample: sample() }),
-      (live.canvas.height = height),
-      (live.canvas.width = (height * 16) / 9));
-  else show();
+  if (live.scene.resizes) {
+    Object.assign(live, { height, slow: 0, warm: 3, sample: sample() });
+    if(live.scene.id==="projectm"&&live.run.resize)live.run.resize(Math.round(height*16/9),height);
+    else {live.canvas.height=height;live.canvas.width=height*16/9;}
+  } else show();
 }
 
 let wasMusic = false,
@@ -677,7 +682,7 @@ function frame(now) {
     if (updateWaiting) location.reload();
     return;
   }
-  if (asleep) { lastDraw = 0; since = now; frames = 0; live.warm = 2; }
+  if (asleep) { lastDraw = 0; since = now; frames = 0; live.warm = 2; live.run.resume?.(); }
   direct();
   // A scene may show the line itself, and one that only sometimes does says when.
   const itself = live.run.lyric && (live.run.sings?.() ?? true),
@@ -698,8 +703,12 @@ function frame(now) {
     menuFrame = navigating;
     frames = 0; since = now; lastDraw = 0;
     live.sample = sample(); live.presetSample = sample();
-    live.measuredAt = 0;
+    live.measuredAt = 0; live.warm=3;
   }
+  // Worker projectM owns its own GL context; the other renderers release
+  // frame slots while the menu is visible or a control is being painted.
+  live.run.priority?.(navigating);
+  if(navigating&&!live.run.priority && (now-uiInteractionAt<100 || (lastDraw&&now-lastDraw<65)))return;
   if (lastDraw && !navigating && !changing && !document.hidden) stats.frame(now-lastDraw);
   const elapsed = lastDraw ? Math.min(.2,(now-lastDraw)/1000) : dt;
   lastDraw = now;
@@ -713,11 +722,9 @@ function frame(now) {
 
   frames++;
   if (now - since < 1000) return;
-  fps = (1000 * frames) / (now - since);
+  fps = live.run.renderFps?.() ?? (1000 * frames) / (now - since);
   if (navigating) {
     frames=0; since=now;
-    menu.draw();
-    drawDetails();
     return;
   }
   live.measuredAt = now;
@@ -1010,7 +1017,12 @@ const menu = makeMenu($("menu"), () => [
   onerror: error => tip("Couldn’t change setting · " + error.message),
 });
 
+setInterval(()=>{
+  if(menu.open){menu.draw();drawDetails();}
+},250);
+
 function press(key) {
+  uiInteractionAt=performance.now();
   if (sweep) return endSweep(false);
   awakeUntil = performance.now() + 15000;
   if (!$("screen").hidden) {
@@ -1056,7 +1068,10 @@ addEventListener("keydown", (e) => {
   if (e.repeat && ["ok","menu","back"].includes(KEYS[e.key])) return e.preventDefault();
   if (!KEYS[e.key] || e.ctrlKey || e.altKey || e.metaKey) return;
   e.preventDefault();
+  const received=performance.now();
   press(KEYS[e.key]);
+  requestAnimationFrame(()=>stats.remote(performance.now()-received));
+  publishStage();
 });
 
 // ---------- the server: new versions, new covers, and "still alive"
@@ -1066,8 +1081,9 @@ function beat() {
   const body = {
     version,
     kiosk: params.has("pi"),
-    frame_age: live && !idle && !document.hidden && lastDraw ? Math.round(performance.now()-lastDraw) : undefined,
+    frame_age: live && !idle && !menu.open && !invitation.open && !document.hidden && lastDraw ? Math.round(performance.now()-lastDraw) : undefined,
     projectm: live?.run.diagnostics?.(),
+    menu_open: menu.open || invitation.open,
     ok: true,
     idle,
     ...stats.report(), gpu, display: innerWidth+"×"+innerHeight+" @"+devicePixelRatio,
@@ -1222,8 +1238,10 @@ const BUTTONS = {
 };
 events.addEventListener("phone", (e) => {
   const pressed = JSON.parse(e.data);
+  const received=performance.now();uiInteractionAt=received;
   BUTTONS[pressed.do]?.(pressed);
   publishStage();
+  requestAnimationFrame(()=>stats.remote(performance.now()-received));
 });
 
 async function loadNaming() {
