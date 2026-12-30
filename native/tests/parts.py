@@ -53,4 +53,4 @@ both = hear(drums, bass, melody)
 print(f"all together, {both['seconds']:.0f} s: {both['kicks']} kicks and {both['snares']} snares, of about {both['seconds']:.0f} each")
 if not all(0.7 <= both[k] / both["seconds"] <= 1.5 for k in ("kicks", "snares")):
     bad.append("the drums weren't counted right")
-sys.exit("; ".join(bad))
+sys.exit("; ".join(bad) or 0)
