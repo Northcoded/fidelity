@@ -4,7 +4,7 @@ name: Native Fidelity
 on:
   push:
     branches: [native-first]
-    paths: [native/**, app/js/listener.js, app/js/scenes/liquid.js, .github/workflows/native-app.yml]
+    paths: [native/**, app/js/listener.js, app/js/names.js, app/js/scenes/liquid.js, .github/workflows/native-app.yml]
   pull_request:
     paths: [native/**, app/js/listener.js, app/js/scenes/liquid.js, .github/workflows/native-app.yml]
 permissions:
@@ -61,10 +61,11 @@ jobs:
           python3 native/tests/sound.py /tmp/sound.wav 25 104
           node native/tests/compare.mjs native/out/fidelity-native /tmp/sound.wav
           python3 native/tests/colours.py native/out/fidelity-native /tmp/sound.wav
+          node native/tests/follow.mjs
       - name: Pack
         run: |
           mkdir pack
-          cp native/out/fidelity-native native/try.py native/NOTICES.txt pack/
+          cp -r native/out/fidelity-native native/app.py native/follow.py native/qr.py native/fonts native/NOTICES.txt pack/
           echo "$GITHUB_SHA" > pack/VERSION
           tar -czf fidelity-native-arm64.tar.gz -C pack .
           sha256sum fidelity-native-arm64.tar.gz > fidelity-native-arm64.tar.gz.sha256

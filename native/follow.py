@@ -1,0 +1,262 @@
+"""Works out what's playing and keeps up with it. The same as follow() in app/js/names.js, step for step:
+tests/follow.mjs plays both the same evenings and compares what they do. The reasons are written there.
+"""
+import re
+import unicodedata
+
+FIRST, AGAIN, CLOSE, UNDERWAY, RESYNC = 3, 4, 15, 6, 75
+PATIENCE = (3, 4, 8, 12, 20, 40, 60)
+NEVER = float("inf")
+
+
+def plain(s):
+    t = unicodedata.normalize("NFKD", s or "")
+    t = re.sub("[\u0300-\u036f]", "", t).lower().replace("&", " and ")
+    t = re.sub(r"[(\[].*?[)\]]", " ", t)
+    t = re.sub(r"(?<![a-z0-9_])(?:feat|ft|featuring)(?![a-z0-9_]).*", " ", t).replace("-", " ")
+    t = "".join(c for c in t if c == " " or unicodedata.category(c)[0] in "LN" or c.isspace())
+    t = " ".join(t.split())
+    return re.sub("^the ", "", t) or (s or "").lower()
+
+
+def same(a, b):
+    return bool(a and b) and plain(a["title"]) == plain(b["title"]) and plain(a["artist"]) == plain(b["artist"])
+
+
+def identity(s):
+    t = unicodedata.normalize("NFKC", s or "").lower()
+    return " ".join(re.sub(r"\s*[(\[][^)\]]*remaster[^)\]]*[)\]]", "", t).split())
+
+
+def same_recording(a, b):
+    if not a or not b:
+        return False
+    if a.get("provider_id") and b.get("provider_id"):
+        return a["provider_id"] == b["provider_id"]
+    return identity(a.get("recording_title") or a["title"]) == identity(b.get("recording_title") or b["title"]) and identity(a["artist"]) == identity(b["artist"])
+
+
+def anchor(clip):
+    offset = clip["found"].get("offset")
+    return clip["at"] - offset if type(offset) in (int, float) and 0 <= offset < NEVER else None
+
+
+def continuous(a, b):
+    if not same_recording(a["found"], b["found"]):
+        return False
+    x, y = anchor(a), anchor(b)
+    return x is None or y is None or abs(x - y) <= 3 + abs(b["at"] - a["at"]) * 0.035
+
+
+def alike(a, b):
+    a, b = plain(a), plain(b)
+    return bool(a and b) and (a in b or b in a)
+
+
+class Follow:
+    """listener has music, gaps, db and floor. work(job, then) does a job elsewhere and gives then() what came of it, or the
+    exception, back on this thread. The jobs are identify(seconds) and album_for(song, heard, wrong)."""
+
+    def __init__(self, listener, now, work, identify, album_for, on_album, on_track, on_soon=lambda s: None, expect=lambda s, h: None, confirm=lambda s: None):
+        self.listener, self.now, self.work, self.identify, self.album_for = listener, now, work, identify, album_for
+        self.on_album, self.on_track, self.on_soon, self.expect, self.confirm = on_album, on_track, on_soon, expect, confirm
+        self.album = self.song = self.candidate = self.checked = self.previous = None
+        self.others, self.heard, self.guessed = [], [], False
+        self.sequence, self.last_request, self.took, self.started, self.next = 0, -NEVER, 0, 0, NEVER
+        self.misses = self.failures = self.gaps = self.visit = 0
+        self.busy, self.problem, self.was_music = False, "", False
+
+    def track_of(self, s):
+        for t in self.album["tracks"] if self.album else []:
+            if plain(t["title"]) == plain(s["title"]) and alike(t.get("artist") or self.album["artist"], s["artist"]):
+                return t
+
+    def later(self, seconds):
+        self.next = self.now() + seconds
+
+    def next_track(self):
+        here = self.song and self.track_of(self.song)
+        if not here:
+            return None
+        at = next(i for i, t in enumerate(self.album["tracks"]) if t is here) + 1
+        return self.album["tracks"][at] if at < len(self.album["tracks"]) else None
+
+    def ends(self):
+        s = self.song
+        return s["began"] + s["seconds"] if s and s.get("seconds") and s.get("began") is not None else NEVER
+
+    def soon(self):
+        if t := self.next_track():
+            self.on_soon({"title": t["title"], "artist": t.get("artist") or self.song["artist"], "seconds": t["seconds"]})
+
+    def turn_to(self, track, began):
+        self.visit += 1
+        self.busy, self.checked, self.candidate = False, None, None
+        self.song = {"title": track["title"], "artist": track.get("artist") or self.song["artist"], "seconds": track["seconds"], "began": began, "guess": True}
+        self.started, self.misses = began, 0
+        self.later(UNDERWAY)
+        self.on_track(self.song)
+        self.soon()
+
+    def settle(self, clip, occurrence):
+        found, track = clip["found"], self.track_of(clip["found"])
+        self.song = {**found, "title": (track or found)["title"] or found["title"], "seconds": (track or {}).get("seconds") or 0, "began": anchor(clip), "guess": False}
+        if not same(self.heard[-1] if self.heard else None, self.song):
+            self.heard = [*self.heard, {"title": self.song["title"], "artist": self.song["artist"]}][-12:]
+        self.misses = self.failures = 0
+        self.candidate, self.problem = None, ""
+        left = self.ends() - self.now()
+        self.song["longer"] = left <= 0
+        if occurrence:
+            number, began = occurrence["id"], occurrence["began"]
+        else:
+            self.sequence += 1
+            number, began = self.sequence, None
+        self.checked = self.previous = {"id": number, "song": self.song, "clip": clip, "began": anchor(clip) if began is None else began, "at": clip["end"]}
+        self.later(min(RESYNC, left + UNDERWAY if left > 0 else AGAIN * 3))
+
+    def ask(self):
+        self.busy = True
+        mine, asking, about = self.visit, self.now(), self.song
+        self.last_request = asking
+        if self.candidate and asking - self.candidate["end"] > 45:
+            self.candidate = None
+        seconds = min(10, asking - max(self.started, self.candidate["end"] if self.candidate else -NEVER))
+        if seconds < 3:
+            self.busy = False
+            return self.later(3 - seconds)
+        self.work(lambda: self.identify(seconds), lambda answer: self.answered(answer, mine, asking, about, seconds))
+
+    def answered(self, answer, mine, asking, about, seconds):
+        if isinstance(answer, Exception):
+            answer = {"problem": str(answer) or type(answer).__name__}
+        if mine != self.visit:
+            return
+        self.busy = False
+        if answer.get("off") or answer.get("wait") or answer.get("problem"):
+            if answer.get("problem"):
+                self.problem = answer["problem"]
+                wait = max(float(answer.get("retry_after") or 0), (5, 10, 20, 40, 60)[min(self.failures, 4)])
+                self.failures += 1
+                return self.later(min(60, wait))
+            return self.later(45 if answer.get("off") else 5)
+        self.failures, self.problem = 0, ""
+        found, at = answer.get("song"), answer.get("at")
+        lasts = answer.get("duration")
+        end = at + (seconds if lasts is None else lasts) if at is not None else NEVER
+        if (not found or not found.get("title") or not found.get("artist") or at is None or end - at < 2.8 or end > asking + 1
+                or self.now() - end > 45 or at < self.started - 0.5):
+            self.candidate = None
+            self.misses += 1
+            return self.later(PATIENCE[min(self.misses - 1, len(PATIENCE) - 1)])
+        clip = {"found": found, "at": at, "end": end}
+        if self.checked and continuous(self.checked["clip"], clip) and end > self.checked["at"]:
+            return self.settle(clip, self.checked)
+        self.checked = None
+        if not self.candidate or not continuous(self.candidate, clip) or at < self.candidate["end"] - 0.25 or end <= self.candidate["end"] + 2:
+            self.candidate = clip
+            self.expect(found, self.heard)
+            self.next = max(self.now(), end + AGAIN)
+            return
+        old = self.previous
+        again = old if old and continuous(old["clip"], clip) and (anchor(clip) is not None or end - old["at"] < 90) else None
+        before, title = self.album and self.album["id"], about and about["title"]
+        if self.track_of(found):
+            return self.agreed(clip, again, before, title)
+        self.busy = True
+
+        def placed(result):
+            if isinstance(result, Exception):  # no catalogue: the match still counts
+                name = found.get("album") or found["title"]
+                result = {"album": {"id": "match-" + (found.get("album_id") or identity(found["artist"]) + "-" + identity(name)), "album": name, "artist": found["artist"],
+                                    "genre": found.get("genre"), "tracks": [], "cover": None}, "others": []}  # fmt: skip
+            if mine != self.visit:
+                return
+            self.busy = False
+            self.album, self.others, self.guessed = result["album"], result["others"], not result.get("known")
+            if not result.get("together"):
+                self.heard = []
+            self.agreed(clip, again, before, title)
+
+        self.work(lambda: self.album_for(found, self.heard, before if self.guessed else None), placed)
+
+    def agreed(self, clip, again, before, title):
+        found = clip["found"]
+        if self.now() - clip["end"] > 45:
+            self.candidate = None
+            return self.later(FIRST)
+        self.settle(clip, again)
+        if not again:
+            self.confirm({**found, "title": found.get("recording_title") or found["title"]})
+        if before != self.album["id"]:
+            self.took = self.now() - self.started
+            self.on_album(self.album, self.song)
+        elif title != self.song["title"]:
+            self.on_track(self.song)
+        self.soon()
+
+    def tick(self):
+        ear = self.listener
+        if ear.music != self.was_music:
+            self.was_music = ear.music
+            self.visit += 1
+            self.busy, self.guessed, self.problem = False, False, ""
+            self.album = self.song = self.candidate = self.checked = self.previous = None
+            self.others, self.heard, self.misses, self.failures = [], [], 0, 0
+            if ear.music:
+                self.started = self.now()
+                self.later(FIRST)
+            else:
+                self.next = NEVER
+        if ear.gaps != self.gaps:
+            self.gaps = ear.gaps
+            if self.was_music:
+                self.visit += 1
+                self.busy, self.candidate, self.checked, self.started = False, None, None, self.now()
+                self.next = max(self.started + FIRST, self.last_request + AGAIN)
+                if self.problem or self.misses > 2:
+                    self.next = max(self.next, self.last_request + 12)
+                if self.album and self.song:
+                    track = self.next_track()
+                    if track and abs(self.ends() - self.now()) < CLOSE:
+                        self.turn_to(track, self.now())
+                    elif self.song["guess"]:
+                        self.song["began"] = self.now()
+        silent = ear.db < ear.floor + 6
+        if self.was_music and self.now() > self.ends() + 1 and not silent and not self.song.get("longer") and self.next_track():
+            self.turn_to(self.next_track(), self.ends())
+        if self.was_music and not silent and not self.busy and self.now() >= self.next:
+            self.ask()
+
+    def correct(self, right, rest):
+        self.album, self.others, self.guessed = right, rest, False
+        if self.song:
+            self.song = {**self.song, "seconds": (self.track_of(self.song) or {}).get("seconds") or 0}
+            if self.checked:
+                self.checked["song"] = self.song
+
+    def retry(self):
+        if self.was_music and not self.busy:
+            self.later(0)
+
+    def position(self):
+        return None if not self.song or self.song.get("began") is None else self.now() - self.song["began"]
+
+    @property
+    def index(self):
+        here = self.album and self.song and self.track_of(self.song)
+        return next(i for i, t in enumerate(self.album["tracks"]) if t is here) if here else -1
+
+    @property
+    def verified(self):
+        return self.checked if self.checked and self.now() - self.checked["at"] <= 90 else None
+
+    @property
+    def state(self):
+        if self.problem:
+            return self.problem
+        if self.song:
+            return f"{self.song['artist']}, {self.song['title']}{'' if self.verified else ' (checking)'}"
+        if self.candidate:
+            return f"Is it {self.candidate['found']['artist']}?"
+        return ("Not recognised yet" if self.misses > 2 else "Finding out what this is") if self.was_music else ""

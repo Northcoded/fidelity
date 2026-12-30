@@ -20,6 +20,8 @@ struct Cover {
     std::vector<float> relief;               // SMALL x SMALL, bottom row first, 0 .. 1.15
     std::vector<uint8_t> spill;              // SPILL x SPILL, RGBA
     float dark = 0, stops[15], wall[6];
+    float accent[3], panel[3];               // for words, and what is behind them: readable whatever the cover does
+    bool real = true;                        // false when there is no cover yet
 
     static std::unique_ptr<Cover> open(const std::string& path) {
         int w, h, n;
@@ -39,7 +41,9 @@ struct Cover {
                 double from[3] = {20, 22, 20}, to[3] = {227, 160, 75};
                 for (int i = 0; i < 3; i++) raw[(y * n + x) * 4 + i] = uint8_t(from[i] + (to[i] - from[i]) * k * (0.25 + 0.5 * ring));
             }
-        return make(raw.data(), n, n);
+        auto c = make(raw.data(), n, n);
+        c->real = false;
+        return c;
     }
 
 private:
@@ -219,6 +223,20 @@ private:
             if (picked.size() >= 4) std::stable_sort(picked.begin(), picked.end(), [](auto& a, auto& b) { return std::fmod(a.hue + 30, 360) < std::fmod(b.hue + 30, 360); });
             for (auto& b : picked) list.push_back(lift(b, 0.95));
         }
+        // The same as readable() in palette.js.
+        std::array<double, 3> text{0.9, 0.88, 0.82}, behind{0.34, 0.34, 0.33};
+        if (!picked.empty()) {
+            text = lift(ranked[0], 0.95);
+            const Bin* other = nullptr;
+            for (auto& b : picked) if (b.hue != ranked[0].hue && (!other || apart(b.hue, ranked[0].hue) > apart(other->hue, ranked[0].hue))) other = &b;
+            behind = lift(other ? *other : ranked[0], other ? 0.55 : 0.32);
+        }
+        auto light = [](const std::array<double, 3>& c) { return 0.2126 * std::pow(c[0], 2.2) + 0.7152 * std::pow(c[1], 2.2) + 0.0722 * std::pow(c[2], 2.2); };
+        const double white[3] = {1, 0.98, 0.94}, night[3] = {0.05, 0.05, 0.045};
+        for (int i = 0; i < 12 && light(text) < 0.42; i++) for (int z = 0; z < 3; z++) text[z] += (white[z] - text[z]) * 0.12;
+        for (int z = 0; z < 3; z++) behind[z] = night[z] + (behind[z] - night[z]) * 0.3;
+        for (int i = 0; i < 12 && light(behind) > 0.035; i++) for (auto& v : behind) v *= 0.85;
+        for (int z = 0; z < 3; z++) accent[z] = float(text[z]), panel[z] = float(behind[z]);
         for (int i = 0; i < 5; i++) {
             double x = i / 4.0 * (list.size() - 1);
             size_t j = size_t(x), k = std::min(j + 1, list.size() - 1);

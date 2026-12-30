@@ -11,4 +11,5 @@ shader = re.search(r"const SHADER = `\n(.*?)`;", text, re.S)[1]
 pathlib.Path("src/liquid_shader.h").write_text(f'// Made by build.sh from app/js/scenes/liquid.js. Change that one.\nconstexpr const char* LIQUID = R"GLSL({shader})GLSL";\n')
 P
 g++ -std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers ${CXXFLAGS:-} src/main.cpp -o out/fidelity-native ${SDL_FLAGS:-$(pkg-config --cflags --libs sdl2)} -lGLESv2 -lpthread ${LDFLAGS:-}
+cp -r fonts out/
 echo "native/out/fidelity-native"

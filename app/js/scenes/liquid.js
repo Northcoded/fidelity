@@ -62,7 +62,7 @@ void main() {
   // the lamp: brighter in the middle, as it would be on a wall
   c *= (1.18 - .75 * dot(p, p)) * L;
   c = c / (1. + c * .4) * 1.25;
-  c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233)) + T) * 43758.5453) - .5) * .02;
+  c += (fract(sin(dot(mod(gl_FragCoord.xy, 256.), vec2(12.9898, 78.233)) + T) * 43758.5453) - .5) * .02;
   gl_FragColor = vec4(c, 1.);
 }`;
 

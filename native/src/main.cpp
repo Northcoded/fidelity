@@ -1,9 +1,11 @@
-// Fidelity, native: a trial. One program that listens and draws, with no browser in between.
+// Fidelity, native: the part that listens and draws. app.py starts it, and decides everything else.
 //
 //   fidelity-native [--cover picture] [--mic part-of-its-name] [--room dB] [--height lines] [--visual build|liquid] [--windowed]
 //
-// It says how it's doing on stdout, a line of JSON a second, and takes orders on stdin, a line each:
-//   cover <file>   visual <build|liquid>   next   height <lines>   clip <seconds>   measure <name> <seconds>   quit
+// It talks in lines of JSON on stdout: what it hears ("ear", ten times a second), keys, and how it's doing ("stat").
+// It takes orders on stdin, a line each:
+//   cover <file>   visual <build|liquid>   gentle <0|1>   height <lines>   clip <seconds>   mic   measure <name> <seconds>   quit
+// and those of overlay.h, whose parts have tabs between them.
 // Nothing it hears is written to disk. A clip goes to whoever started it, down the pipe, and only when asked for.
 //
 // For checking without a screen or a microphone:
@@ -13,6 +15,8 @@
 #define STBI_FAILURE_USERMSG
 #include "build.h"
 #include "liquid.h"
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "overlay.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "../vendor/stb_image_write.h"
 #include <SDL.h>
@@ -88,6 +92,7 @@ public:
             }
         SDL_AudioSpec want{}, got{};
         want.freq = RATE, want.format = AUDIO_F32SYS, want.channels = 1, want.samples = 512, want.callback = heard, want.userdata = this;
+        written = 0; // a clip never has a gap in it
         id = SDL_OpenAudioDevice(pick.empty() ? nullptr : pick.c_str(), 1, &want, &got, 0);
         if (!id) { name = std::string("no microphone: ") + SDL_GetError(); return; }
         name = pick.empty() ? "the computer's usual microphone" : pick;
@@ -102,12 +107,13 @@ public:
         l.push(take.data(), take.size());
     }
     // Mono, 16 kHz, made louder: what naming a record needs. As base64, for the pipe.
-    std::string clip(double length) {
+    std::string clip(double length, double& from, double& lasts) {
         std::vector<float> s;
         {
             std::lock_guard hold(lock);
             size_t n = std::min<size_t>({size_t(length * RATE), written, size_t(KEEP)}) / 3 * 3;
             for (size_t i = written - n; i < written; i++) s.push_back(kept[i % KEEP]);
+            lasts = double(n) / RATE, from = last - lasts;
         }
         std::vector<float> low(s.size() / 3);
         float most = 1e-4f;
@@ -211,6 +217,9 @@ int main(int argc, char** argv) {
         Build build;
         Liquid liquid;
         Music music;
+        char* base = SDL_GetBasePath();
+        Overlay overlay(o.count("fonts") ? o["fonts"] : std::string(base ? base : "") + "fonts");
+        SDL_free(base);
         Target canvas;
         std::string visual = o.count("visual") ? o["visual"] : "build";
         double lines = number("height", 0);
@@ -236,7 +245,11 @@ int main(int argc, char** argv) {
         auto dress = [&] {
             std::unique_ptr<Cover> c;
             { std::lock_guard hold(door); c = std::move(arrived); }
-            if (c) liquid.wear(*c), build.wear(std::move(c));
+            if (!c) return;
+            char look[200];
+            std::snprintf(look, sizeof look, "{\"accent\":\"rgb(%d %d %d)\",\"card\":\"rgb(%d %d %d)\"}", int(c->accent[0] * 255), int(c->accent[1] * 255), int(c->accent[2] * 255), int(c->panel[0] * 255), int(c->panel[1] * 255), int(c->panel[2] * 255));
+            std::puts(look), std::fflush(stdout);
+            liquid.wear(*c), overlay.wear(*c), build.wear(std::move(c));
         };
 
         if (files) {
@@ -245,6 +258,10 @@ int main(int argc, char** argv) {
             build.start(int(number("way", 0)));
             dress();
             canvas.size(w, h, GL_RGBA8, GL_UNSIGNED_BYTE, true);
+            if (o.count("say")) { // orders for the overlay, one a line
+                std::ifstream in(o["say"]);
+                for (std::string l; std::getline(in, l);) overlay.hear(l, 0);
+            }
             int frames = int(number("frames", 600)), every = int(number("every", 60));
             std::vector<uint8_t> px(size_t(w) * h * 4);
             for (int f = 0; f < frames; f++) {
@@ -253,6 +270,7 @@ int main(int argc, char** argv) {
                 music.hear(listener, 1 / 60.0);
                 if (visual == "liquid") liquid.draw({canvas.frame, w, h}, listener, f / 60.0, 1 / 60.0);
                 else build.draw({canvas.frame, w, h}, music);
+                overlay.draw({canvas.frame, w, h}, f / 60.0, 1 / 60.0, visual != "liquid");
                 if (f % every || !o.count("shots")) continue;
                 glBindFramebuffer(GL_FRAMEBUFFER, canvas.frame);
                 glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
@@ -277,27 +295,34 @@ int main(int argc, char** argv) {
         Governor governor;
         std::vector<double> gaps, costs;
         struct { std::string name; double until = 0; std::vector<double> gaps, costs; int grains = 0; } test;
-        double last = seconds(), told = last, tried = last, looked = 0;
+        double last = seconds(), told = last, tried = last, looked = 0, said = 0;
         auto change = [&](const std::string& to) { if (to == "build" || to == "liquid") visual = to; governor.costs.clear(); };
         while (!stopping) {
             for (SDL_Event e; SDL_PollEvent(&e);) {
                 if (e.type == SDL_QUIT) stopping = 1;
                 if (e.type != SDL_KEYDOWN || e.key.repeat) continue;
                 auto k = e.key.keysym.sym;
-                if (k == SDLK_ESCAPE || k == SDLK_q || k == SDLK_AC_BACK) stopping = 1;
-                if (k == SDLK_LEFT || k == SDLK_RIGHT || k == SDLK_SPACE || k == SDLK_RETURN) change(visual == "build" ? "liquid" : "build");
+                static const std::map<SDL_Keycode, const char*> keys = {{SDLK_UP, "up"}, {SDLK_DOWN, "down"}, {SDLK_LEFT, "left"}, {SDLK_RIGHT, "right"}, {SDLK_RETURN, "ok"}, {SDLK_ESCAPE, "back"},
+                    {SDLK_BACKSPACE, "back"}, {SDLK_AC_BACK, "back"}, {SDLK_MENU, "menu"}, {SDLK_APPLICATION, "menu"}, {SDLK_m, "menu"}, {SDLK_i, "info"}, {SDLK_l, "lyrics"}};
+                if (auto known = keys.find(k); known != keys.end()) std::printf("{\"key\":\"%s\"}\n", known->second), std::fflush(stdout);
             }
             for (auto& line : orders()) {
+                if (overlay.hear(line, last)) continue;
                 std::istringstream in(line);
                 std::string what, rest;
                 in >> what;
                 std::getline(in >> std::ws, rest);
                 if (what == "quit") stopping = 1;
-                else if (what == "next") change(visual == "build" ? "liquid" : "build");
+                else if (what == "gentle") music.gentle = rest == "1";
+                else if (what == "mic") mic.close(), mic.open(o.count("mic") ? o["mic"] : "");
                 else if (what == "visual") change(rest);
                 else if (what == "height") lines = std::atof(rest.c_str());
                 else if (what == "cover") read(rest);
-                else if (what == "clip") std::printf("{\"clip\":\"%s\"}\n", mic.clip(std::min(12.0, std::atof(rest.c_str()))).c_str()), std::fflush(stdout);
+                else if (what == "clip") {
+                    double from = 0, lasts = 0;
+                    std::string c = mic.clip(std::min(12.0, std::atof(rest.c_str())), from, lasts);
+                    std::printf("{\"clip\":\"%s\",\"from\":%.3f,\"seconds\":%.3f}\n", c.c_str(), from, lasts), std::fflush(stdout);
+                }
                 else if (what == "measure") {
                     std::istringstream m(rest);
                     double s = 0;
@@ -311,6 +336,10 @@ int main(int argc, char** argv) {
             if (mic.lost() && now - tried > 5) tried = now, mic.close(), mic.open(o.count("mic") ? o["mic"] : "");
             mic.feed(listener);
             music.hear(listener, real);
+            if (now - said > 0.1) {
+                said = now;
+                std::printf("{\"ear\":[%d,%d,%.1f,%.1f]}\n", listener.music, listener.gaps, listener.db, listener.floor), std::fflush(stdout);
+            }
 
             SDL_GL_GetDrawableSize(window, &w, &h);
             int tall = lines > 0 ? int(lines) : std::min(h, 1080), broad = int(std::round(double(w) / h * tall));
@@ -318,11 +347,14 @@ int main(int argc, char** argv) {
             if (!direct) canvas.size(broad, tall, GL_RGBA8, GL_UNSIGNED_BYTE, true);
             Screen to = direct ? Screen{0, w, h} : Screen{canvas.frame, broad, tall};
             // Twice a second, time one picture from start to finish. Waiting for it costs a little, so not every one.
-            bool timing = now - looked > 0.5;
+            const bool resting = overlay.idle(); // only a clock: nothing else needs drawing, and not often
+            bool timing = !resting && now - looked > 0.5;
             double began = 0;
             if (timing) glFinish(), began = seconds();
-            if (visual == "liquid") liquid.draw(to, listener, now, real);
+            if (resting) SDL_Delay(200);
+            else if (visual == "liquid") liquid.draw(to, listener, now, real * (music.gentle ? 0.45 : 1));
             else build.draw(to, music);
+            overlay.draw(to, now, real, visual != "liquid");
             if (!direct) {
                 glBindFramebuffer(GL_READ_FRAMEBUFFER, canvas.frame);
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);

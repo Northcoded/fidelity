@@ -42,10 +42,11 @@ struct Music {
     double kick = 0, bass = 0, voice = 0, keys = 0, clock = 0, motion = 20, punch = 0, dt = 0;
     std::array<uint8_t, PAST> wave{}; // the drums of the last seconds, with the corners taken off
     Rise song;
+    bool gentle = false; // about half the speed, and no jumping on the beat
 
     // real is the time since the last picture. Leaves the time in our own beats in dt.
     void hear(const Listener& l, double real) {
-        dt = std::min(0.05, real) * tempo(l);
+        dt = std::min(0.05, real) * tempo(l) * (gentle ? 0.45 : 1);
         Envelope e = l.env(0);
         song.hear(l, real);
         double all = 0.45 + 0.85 * song.lift;
@@ -60,8 +61,12 @@ struct Music {
             lane[i] = float(255 * clamp(std::max(drum(p.kick), between(p.hat, 0.45, 1) * 0.35) * all));
         }
         even(lane);
+        if (gentle) {
+            kick *= 0.3;
+            for (auto& w : wave) w = uint8_t(w * 0.5);
+        }
         clock += dt;
-        double phase = l.phase(); // lean towards the record's own beat, never jump
+        double phase = gentle ? -1 : l.phase(); // lean towards the record's own beat, never jump
         if (phase >= 0) {
             double off = std::fmod(std::fmod(clock / BEAT - phase, 1) + 1.5, 1) - 0.5;
             clock = std::max(0.0, clock - off * BEAT * near(real, 1.5));

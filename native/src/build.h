@@ -99,7 +99,7 @@ void main(){vec2 q=(v-.5)*2.*vec2(.4245*wide,.4245);float L=length(q),ang=atan(q
  l+=z*.045*(1.-dark)*exp(-L*L*.55)*(.8+.35*beat);l*=exp(-L*L*2.4);o=vec4(pow(l,vec3(1./2.2)),1.);})";
     static constexpr const char* WALL = R"(#version 300 es
 precision highp float;in vec2 v;uniform sampler2D room;uniform float t;out vec4 o;
-void main(){o=vec4(texture(room,v).rgb+(fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233))+t)*43758.5453)-.5)/255.,1.);})";
+void main(){o=vec4(texture(room,v).rgb+(fract(sin(dot(mod(gl_FragCoord.xy,256.),vec2(12.9898,78.233))+t)*43758.5453)-.5)/255.,1.);})";
 
     Program grain[4], haze[4], loose, whole, room, wall;
     GLuint seats = 0, seatsAt = 0, net = 0, netAt = 0, netPlaces = 0, netRelief = 0, corners = 0, history = 0;

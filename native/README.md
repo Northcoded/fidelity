@@ -1,30 +1,33 @@
-# Fidelity, native: a trial
+# Fidelity, native
 
-One program that listens and draws on a Raspberry Pi 4, with no browser in between. It's here to answer one question: is
-it enough better than the web version to be worth moving to? The normal Fidelity doesn't use anything in this folder.
+Fidelity on a Raspberry Pi 4 with no browser in between. It's being built up here, on the branch `native-first`, until it does
+everything the web version does. The normal Fidelity doesn't use anything in this folder.
 
-It has two visuals. **Your cover** builds itself out of grains, from the web version's Living Cover, made to suit a Pi.
-**Liquid** uses the web version's own shader, so that the two can be compared fairly.
+**What it has now:** two visuals (your cover, building itself out of grains, and Liquid), naming records and following them,
+the info card, lyrics, album correction, sides, listening counts, the menu, the TV's remote, phones as a remote, and the
+clock when nothing is playing. **What it doesn't have yet:** the other visuals, changing visual by itself, and themes.
 
-## Try it
+## Use it
 
 On a Pi with 64-bit Raspberry Pi OS that already runs Fidelity, with the TV on, over SSH:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Northcoded/fidelity/native-first/native/try.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Northcoded/fidelity/native-first/native/try.sh | bash            # until Ctrl+C
+curl -fsSL https://raw.githubusercontent.com/Northcoded/fidelity/native-first/native/try.sh | bash -s stay    # until the Pi restarts
+systemctl --user stop fidelity-native                                                                         # or choose Web version in its menu
 ```
 
-It takes the normal Fidelity off the TV, measures for about 45 seconds, and stays on until you press Ctrl+C there or Back
-on the TV remote. Then the normal one comes back, whatever happened. Nothing is installed: it's one folder,
-`~/.local/share/fidelity-native`. The figures are kept in `~/.local/share/fidelity/state/native-trial.json`.
+The same command fetches the newest version. When it stops, for whatever reason, the web version comes back. It's one
+folder, `~/.local/share/fidelity-native`, and its settings are in `~/.local/share/fidelity/state/native.json`.
 
-Records are named by Fidelity's own server, and only if you allowed that. Sound is never saved.
+## How it's made
 
-## Work on it
+`src/` is one C++ program, `fidelity-native`, that listens and draws. [`app.py`](app.py) decides everything else and tells it
+what to show. It uses Fidelity's own server for names, covers, lyrics and phones, so your records, corrections and
+permissions are the same in both. Sound is never saved.
 
-`./build.sh` needs `g++ pkg-config libsdl2-dev libgles-dev`. The top of [`src/main.cpp`](src/main.cpp) says how to run it, also
-without a screen. The tests are `tests/compare.mjs` (it hears exactly what the web version hears) and `tests/colours.py`
-(the cover's colours reach the screen untouched).
-
-GitHub builds the Pi's version on every push to `native-first`, with SDL built in, and puts it in the release
-[`native-trial`](https://github.com/Northcoded/fidelity/releases/tag/native-trial).
+- `./build.sh` needs `g++ pkg-config libsdl2-dev libgles-dev`. `./app.py --any` runs it on any computer with Fidelity's server.
+- `tests/compare.mjs`: it hears exactly what the web version hears. `tests/follow.mjs`: it follows a record exactly as the
+  web version does. `tests/colours.py`: a cover's colours reach the screen untouched.
+- GitHub builds the Pi's version on every push to `native-first`, with SDL built in, and puts it in the release
+  [`native-trial`](https://github.com/Northcoded/fidelity/releases/tag/native-trial).
