@@ -148,6 +148,7 @@ void main(){vec3 c=texture(room,v).rgb;if(shows>0.){vec2 q=v-.5;c=mix(c,texture(
         now = std::move(next);
         glBindBuffer(GL_ARRAY_BUFFER, seats);
         glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(now->grains.size() * sizeof(Cover::Grain)), now->grains.data(), GL_STATIC_DRAW);
+        if (!now->object.empty() && (!has || !now->quiet)) turn = 0; // its object comes first
         has = !now->object.empty();
         glBindBuffer(GL_ARRAY_BUFFER, things);
         if (has) glBufferSubData(GL_ARRAY_BUFFER, 0, GLsizeiptr(now->object.size() * sizeof(Cover::Place)), now->object.data());

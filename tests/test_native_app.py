@@ -263,7 +263,7 @@ class Buttons(unittest.TestCase):
         things = cover.parent / "things"
         things.mkdir()
         (things / "Pink Floyd - The Dark Side of the Moon.shape").touch()
-        with patch.object(native, "OBJECTS", things):
+        with patch.object(native.objects, "OBJECTS", things):
             self.app.record = {"artist": "Pink Floyd", "album": "The Dark Side of the Moon (50th Anniversary) [Remastered]"}
             self.app.wear(cover)
             self.assertTrue(self.orders[-1].endswith("Moon.shape"))
@@ -271,6 +271,22 @@ class Buttons(unittest.TestCase):
             self.assertIsNone(native.object_of(self.app.record))
         self.app.flip_depth(1)
         self.assertEqual(self.orders[-1], "depth ")
+
+    def test_an_object_takes_two_presses_and_comes_on(self):
+        folder, jobs = native.STATE, []
+        (folder / "keys").touch()
+        with patch.object(native.objects, "KEYS", folder / "keys"), patch.object(native.objects, "OBJECTS", folder / "none"):
+            self.app.record = {"artist": "Geese", "album": "3D Country", "cover": None}
+            self.app.make_objects = jobs.append
+            row = lambda: next(r for r in self.app.rows() if "3D object" in r[1])  # noqa: E731
+            row()[4](1)
+            self.assertEqual(jobs, [])
+            row()[4](1)
+            self.assertEqual(jobs[0]["album"], "3D Country")
+            row()[4](1)
+            self.assertEqual((len(jobs), row()[1]), (1, "Making a 3D object"))
+            self.app.object_said(json.dumps({"made": "3D Country", "artist": "Geese", "file": "/x.shape"}))
+            self.assertEqual(self.orders[-1], "object /x.shape")
 
     def test_speed_report(self):
         self.app.ear.music = True

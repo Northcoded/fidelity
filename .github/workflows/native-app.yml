@@ -80,7 +80,7 @@ jobs:
       - name: Pack
         run: |
           mkdir pack
-          cp -r native/out/fidelity-native native/app.py native/follow.py native/qr.py native/depth.py native/presets native/out/libprojectM-4.so.4 native/fonts native/NOTICES.txt pack/
+          cp -r native/out/fidelity-native native/app.py native/follow.py native/qr.py native/depth.py native/object.py native/objects.py native/presets native/out/libprojectM-4.so.4 native/fonts native/NOTICES.txt pack/
           cp /tmp/projectm/LICENSE.txt pack/projectM-LICENSE.txt
           echo "$GITHUB_SHA" > pack/VERSION
           tar -czf fidelity-native-arm64.tar.gz -C pack .

@@ -29,13 +29,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import depth  # noqa: E402
+import objects  # noqa: E402
 import qr  # noqa: E402
 from follow import Follow, plain  # noqa: E402
 
 STATE = Path(os.environ.get("FIDELITY_STATE", Path.home() / ".local/share/fidelity/state"))
 COVERS = Path(os.environ.get("FIDELITY_COVERS", Path.home() / "fidelity-covers"))
 VIDEOS = Path(os.environ.get("FIDELITY_VIDEOS", Path.home() / "fidelity-videos"))
-OBJECTS = Path(os.environ.get("FIDELITY_OBJECTS", Path.home() / "fidelity-objects"))
 SERVER = "http://127.0.0.1:" + os.environ.get("FIDELITY_PORT", "8080")
 TV = "fidelity-tv.service"
 VISUALS = (("living-build", "Your cover", "build"), ("liquid", "Liquid", "liquid"), ("projectm", "projectM", "milk"))  # what phones call it, its name, and what fidelity-native calls it
@@ -106,13 +106,8 @@ def video_of(song):
 
 
 def object_of(record):
-    """What's on the cover as a real thing, for the grains to build: "Artist - Album.shape" in fidelity-objects, made by object.py."""
-    if not record or not record.get("album") or not OBJECTS.is_dir():
-        return None
-    for file in sorted(OBJECTS.glob("*.shape")):
-        artist, dash, album = file.stem.partition(" - ")
-        if dash and plain(album) == plain(record["album"]) and plain(artist) == plain(record.get("artist")):
-            return file
+    """What's on the cover as a real thing, for the grains to build: "Artist - Album.shape" in fidelity-objects, made by objects.py."""
+    return objects.made(record) if record and record.get("album") and record.get("artist") else None
 
 
 def desktop():
@@ -242,6 +237,7 @@ class App:
         self.speeds, self.speed_at = {}, time.monotonic()
         self.wearing, self.depth_busy, self.depth_problem = None, threading.Lock(), ""
         self.video, self.playing, self.video_at = None, None, 0
+        self.maker_at, self.making, self.sure_until = time.monotonic() + 90, {}, 0
         self.preset, self.preset_at, self.been, self.presets, self.misses = None, 0, [], None, 0
 
     # ---------- the drawing program
@@ -395,27 +391,33 @@ class App:
         self.order("cover", file, deep or "", thing or "") if deep or thing else self.order(f"cover {file or ''}")
         self.look_deeper()
 
+    @staticmethod
+    def run_depth(python, *what):
+        done = subprocess.run([str(python), str(HERE / "depth.py"), *map(str, what)], text=True, capture_output=True, timeout=1800)
+        if done.returncode:
+            raise OSError((done.stderr.strip().splitlines() or ["it stopped"])[-1][:120])
+        return done.stdout.strip()
+
+    def get_ready(self):
+        """What depth and objects are worked out with. Only one job at a time may be in here."""
+        home = STATE / "native-depth"
+        if not (home / "ready").exists():
+            self.inbox.put(("tip", "Getting real depth ready for your covers. It’s 140 MB, only this once."))
+            self.run_depth(sys.executable, "ready", home)
+            (home / "ready").touch()
+
     def look_deeper(self):
         """Works it out in the background, once for each cover. The first time, it fetches what it needs for that."""
         cover, home = self.wearing, STATE / "native-depth"
         if not cover or not self.settings.get("depth", True) or self.depth_of(cover) or self.depth_problem:
             return
 
-        def run(python, *what):
-            done = subprocess.run([str(python), str(HERE / "depth.py"), *map(str, what)], text=True, capture_output=True, timeout=1800)
-            if done.returncode:
-                raise OSError((done.stderr.strip().splitlines() or ["it stopped"])[-1][:120])
-            return done.stdout.strip()
-
         def job():
             with self.depth_busy:
                 if cover != self.wearing:
                     return None  # the record was changed while this waited
-                if not (home / "ready").exists():
-                    self.inbox.put(("tip", "Getting real depth ready for your covers. It’s 140 MB, only this once."))
-                    run(sys.executable, "ready", home)
-                    (home / "ready").touch()
-                return run(home / "env/bin/python", "read", home, cover)
+                self.get_ready()
+                return self.run_depth(home / "env/bin/python", "read", home, cover)
 
         def then(answer):
             if isinstance(answer, Exception):
@@ -431,6 +433,64 @@ class App:
         self.depth_problem = ""
         self.order(f"depth {self.depth_of(self.wearing) or ''}")
         self.look_deeper()
+
+    # ---------- objects: what's on a cover, as a real thing
+
+    def make_objects(self, pick=None):
+        """Has objects.py look for new records on your Discogs, or has it make one you picked. It minds the money."""
+        def job():
+            with self.depth_busy:
+                self.get_ready()
+            what = ["--pick", pick["artist"], pick["album"], str(picture(pick.get("cover")) or "")] if pick else []
+            with subprocess.Popen([str(STATE / "native-depth/env/bin/python"), str(HERE / "objects.py"), "run", *what], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+                for line in worker.stdout:
+                    self.inbox.put(("object", line))
+                problem = worker.stderr.read().strip().splitlines()
+            if worker.returncode:
+                raise OSError((problem or ["it stopped"])[-1][:160])
+
+        def then(answer):
+            if isinstance(answer, Exception):
+                self.making = {}
+                say(f"Objects: {answer}")
+                if pick:
+                    self.tip(f"Couldn’t make it: {answer}", 6)
+        self.work(job, then)
+
+    def object_said(self, line):
+        try:
+            said = json.loads(line)
+        except ValueError:
+            return
+        say(f"Objects: {line.strip()}")
+        name, here = said.get("making") or said.get("made") or said.get("failed"), self.record
+        about = {"artist": said.get("artist") or "", "album": name or ""}
+        if "making" in said:
+            self.making = about
+        elif "made" in said:
+            self.making = {}
+            self.tip(f"{name} is now a 3D object.", 6)
+            if here and here.get("artist") and objects.key_of(here) == objects.key_of(about):
+                self.order(f"object {said['file']}")
+        elif "failed" in said:
+            self.making = {}
+            self.tip(f"No 3D object for {name}. {said['why']}", 8)
+        elif "waiting" in said and self.making:
+            self.making = {}
+            self.tip(f"That’s all {said['most']} for this month. It’s on the list for the next one.", 8)
+        elif "problem" in said:
+            if self.making:
+                self.tip(f"No 3D object yet. {said['problem']}", 8)
+            self.making = {}
+
+    def pick_object(self, by):
+        now, record = time.monotonic(), dict(self.record)
+        if now > self.sure_until:
+            self.sure_until = now + 12
+            return self.tip("This sends the cover to Tripo and costs about 30 credits. Press again to do it.", 12)
+        self.sure_until, self.making = 0, record
+        self.tip("Making a 3D object. It takes a few minutes, and comes on by itself.", 6)
+        self.make_objects(record)
 
     # ---------- your own videos
 
@@ -602,6 +662,9 @@ class App:
             rows.append(("Now playing", "Album", name, None, self.change_album))
         if self.record and side:
             rows.append(("Now playing", "Side starts here", f"Side {side[0]}{'?' if side[1] else ''}", None, self.sides.mark))
+        if self.record and self.record.get("artist") and objects.KEYS.exists() and not object_of(self.record):
+            busy = self.making and objects.key_of(self.making) == objects.key_of(self.record)
+            rows.append(("Now playing", "Making a 3D object" if busy else "Make 3D object", None, None, (lambda by: None) if busy else self.pick_object))
         return [*rows,
             ("Listening", "Name my records", None, bool(self.allowed), lambda by: self.allow(not self.allowed)),
             ("Listening", "Listening history", None, self.settings.get("history", False), flip("history", False)),
@@ -854,6 +917,8 @@ class App:
                 self.phone(json.loads(rest[0]))
             except (ValueError, AttributeError):
                 pass
+        elif kind == "object":
+            self.object_said(rest[0])
         elif kind == "tip":
             self.tip(rest[0], 8)
         elif kind == "names":
@@ -904,6 +969,10 @@ class App:
                 self.plays.tick(now, self.follow.verified, self.follow.album, ear.music and ear.db >= ear.floor + 6)
 
         self.play_video()
+        if now > self.maker_at:
+            self.maker_at = now + 6 * 3600
+            if objects.KEYS.exists():
+                self.make_objects()
         if self.visual[2] == "milk" and self.ear.music and now - self.preset_at > 60 and not self.menu:
             self.change_preset()
 

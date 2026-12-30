@@ -33,8 +33,13 @@ folder, `~/.local/share/fidelity-native`, and its settings are in `~/.local/shar
   song is on, the video plays in the cover and its grains, or behind them, without its sound and in time with the record.
   *Video timing* in the menu moves it, and is remembered for each song. Needs `sudo apt install ffmpeg`.
 - **Objects.** What's on a cover can become a real thing: the grains leave the cover, build it, turn with it, and go back.
-  Make a 3D model of it (Tripo makes one from the picture), run [`object.py`](object.py) on it, and put the result in
-  `~/fidelity-objects` on the Pi, called `Artist - Album.shape`. Its back is a guess, so it never stands in for the cover.
+  They're in `~/fidelity-objects`, called `Artist - Album.shape`. The back of one is a guess, so it never stands in for the cover.
+  [`objects.py`](objects.py) has Tripo make them: for every record you add to your Discogs collection, and for any you pick with
+  *Make 3D object* in the menu while it plays. `python3 ~/.local/share/fidelity-native/objects.py setup <your Discogs name>`
+  asks for a Tripo API key and a Discogs token, once, and keeps them on the Pi in a file only you can read. It costs Tripo API
+  credits, about 30 each, and stops at five a month unless you say another number after your name. Records you had already
+  aren't sent. The cover goes to Tripo. Run `objects.py` with nothing after it to see how it stands. You can also make one by
+  hand, from any model, with [`object.py`](object.py).
 - **projectM** plays the four presets here, your own in `~/.local/share/fidelity/state/projectm/`, and a whole collection from
   `~/.local/share/fidelity/state/projectm.zip`. A new one comes on every minute. Ones that don't work are skipped from then on.
 

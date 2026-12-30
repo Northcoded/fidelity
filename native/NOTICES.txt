@@ -23,3 +23,7 @@ with your own build of it. How this one was built is in .github/workflows/native
 Fetched by depth.py when it's first used, and not part of this download:
 
 MiDaS 2.1 small by Intel ISL (https://github.com/isl-org/MiDaS), under the MIT licence; ONNX Runtime, NumPy and Pillow.
+
+Fetched by objects.py when it's first used, and not part of this download:
+
+U2-Net (small) by Xuebin Qin and others (https://github.com/xuebinqin/U-2-Net), under the Apache License 2.0.

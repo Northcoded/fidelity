@@ -50,7 +50,7 @@ def kept(home, picture):
     return home / "covers" / (hashlib.sha1(b"small-1" + Path(picture).read_bytes()).hexdigest() + ".depth")
 
 
-def read(home, picture):
+def work_out(home, picture):
     answer = kept(home, picture)
     if not answer.exists():
         import numpy as np
@@ -74,7 +74,7 @@ def read(home, picture):
         fresh.replace(answer)
         for old in sorted(answer.parent.glob("*.depth"), key=lambda p: p.stat().st_mtime)[:-2000]:
             old.unlink()
-    print(answer)
+    return answer
 
 
 if __name__ == "__main__":
@@ -82,4 +82,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "ready":
         ready(Path(sys.argv[2]))
     else:
-        read(Path(sys.argv[2]), sys.argv[3])
+        print(work_out(Path(sys.argv[2]), sys.argv[3]))
