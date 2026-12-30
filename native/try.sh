@@ -18,6 +18,11 @@ main() {
   (cd "$work" && sha256sum -c --quiet sum)
   mkdir -p "$folder"
   tar -xzf "$work/fidelity-native-arm64.tar.gz" -C "$folder"
+  if ldd "$folder/fidelity-native" | grep -q "not found"; then
+    echo "This Pi is missing something native Fidelity needs:" >&2
+    ldd "$folder/fidelity-native" | grep "not found" >&2
+    echo "This usually fixes it:  sudo apt install libgles2 libegl1" >&2; exit 1
+  fi
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   if [ -r /dev/tty ]; then python3 "$folder/try.py" < /dev/tty; else python3 "$folder/try.py" < /dev/null; fi
 }
