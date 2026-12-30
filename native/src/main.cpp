@@ -270,7 +270,7 @@ int main(int argc, char** argv) {
         std::mutex door;
         std::unique_ptr<Cover> arrived;
         std::thread reader;
-        std::string wearing;
+        std::string wearing = "?"; // nothing yet, not even a blank one
         auto read = [&](const std::string& path, const std::string& deep = "", bool quiet = false) {
             if (path == wearing && !quiet) return;
             wearing = path;
@@ -292,10 +292,11 @@ int main(int argc, char** argv) {
             std::unique_ptr<Cover> c;
             { std::lock_guard hold(door); c = std::move(arrived); }
             if (!c) return;
+            if (c->quiet) return build.wear(std::move(c)); // the same cover, now with its depth
             char look[200];
             std::snprintf(look, sizeof look, "{\"accent\":\"rgb(%d %d %d)\",\"card\":\"rgb(%d %d %d)\"}", int(c->accent[0] * 255), int(c->accent[1] * 255), int(c->accent[2] * 255), int(c->panel[0] * 255), int(c->panel[1] * 255), int(c->panel[2] * 255));
             std::puts(look), std::fflush(stdout);
-            if (!c->quiet) liquid.wear(*c), overlay.wear(*c), build.wear(std::move(c));
+            liquid.wear(*c), overlay.wear(*c), build.wear(std::move(c));
         };
 
         if (files) {
