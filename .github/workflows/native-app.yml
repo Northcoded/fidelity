@@ -1,0 +1,91 @@
+name: Native Fidelity
+# Builds native/ for a 64-bit Raspberry Pi, on the same kind of processor and against Debian 12, so that it runs on
+# Raspberry Pi OS from Bookworm on. From the branch native-first it also goes where native/try.sh fetches it.
+on:
+  push:
+    branches: [native-first]
+    paths: [native/**, app/js/listener.js, app/js/scenes/liquid.js, .github/workflows/native-app.yml]
+  pull_request:
+    paths: [native/**, app/js/listener.js, app/js/scenes/liquid.js, .github/workflows/native-app.yml]
+permissions:
+  contents: read
+concurrency:
+  group: native-app-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    container: debian:bookworm
+    env:
+      SDL: "2.32.10"
+      SDL_SHA256: 5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
+    steps:
+      - name: Tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git g++ make cmake pkg-config python3 python3-pil \
+            libgles-dev libegl-dev libegl-mesa0 libgl1-mesa-dri libgbm-dev libdrm-dev libudev-dev \
+            libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libdecor-0-dev \
+            libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxfixes-dev \
+            libpulse-dev libpipewire-0.3-dev libasound2-dev >/dev/null
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Build SDL in
+        run: |
+          curl -fsSL -o /tmp/sdl.tar.gz "https://github.com/libsdl-org/SDL/releases/download/release-$SDL/SDL2-$SDL.tar.gz"
+          echo "$SDL_SHA256  /tmp/sdl.tar.gz" | sha256sum -c
+          tar -xzf /tmp/sdl.tar.gz -C /tmp
+          cmake -S "/tmp/SDL2-$SDL" -B /tmp/sdl-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/tmp/sdl -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF > /tmp/sdl.log
+          grep -E "SDL_(WAYLAND|KMSDRM|PULSEAUDIO|PIPEWIRE|ALSA|OFFSCREEN) |_SHARED " /tmp/sdl.log || true
+          cmake --build /tmp/sdl-build -j"$(nproc)" > /dev/null
+          cmake --install /tmp/sdl-build > /dev/null
+      - name: Build
+        env:
+          CXXFLAGS: -mcpu=cortex-a72 -Werror
+          LDFLAGS: -static-libstdc++ -static-libgcc
+        run: |
+          export SDL_FLAGS="$(/tmp/sdl/bin/sdl2-config --cflags) $(/tmp/sdl/bin/sdl2-config --static-libs)"
+          native/build.sh
+          strip native/out/fidelity-native
+          # Anything it needs that a Pi might not have would only be found out on the TV.
+          objdump -p native/out/fidelity-native | awk '/NEEDED/ {print $2}' | tee needed
+          ! grep -vE '^(libc|libm|libdl|libpthread|librt|libGLESv2|ld-linux-aarch64)\.so' needed
+      - name: It hears what the web version hears, and leaves colours alone
+        env:
+          SDL_VIDEODRIVER: offscreen
+          XDG_RUNTIME_DIR: /tmp
+        run: |
+          python3 native/tests/sound.py /tmp/sound.wav 25 104
+          node native/tests/compare.mjs native/out/fidelity-native /tmp/sound.wav
+          python3 native/tests/colours.py native/out/fidelity-native /tmp/sound.wav
+      - name: Pack
+        run: |
+          mkdir pack
+          cp native/out/fidelity-native native/try.py native/NOTICES.txt pack/
+          echo "$GITHUB_SHA" > pack/VERSION
+          tar -czf fidelity-native-arm64.tar.gz -C pack .
+          sha256sum fidelity-native-arm64.tar.gz > fidelity-native-arm64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fidelity-native-arm64
+          path: fidelity-native-arm64.tar.gz*
+  publish:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fidelity-native-arm64
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view native-trial >/dev/null 2>&1 || gh release create native-trial --prerelease --target "$GITHUB_SHA" --title "Native trial" \
+            --notes "A test build of native Fidelity for a 64-bit Raspberry Pi 4. See native/README.md on the branch native-first. The normal Fidelity doesn't use it."
+          gh release upload native-trial fidelity-native-arm64.tar.gz fidelity-native-arm64.tar.gz.sha256 --clobber
