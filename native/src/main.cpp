@@ -10,6 +10,7 @@
 //
 // For checking without a screen or a microphone:
 //   --wav sound.wav --frames 600 --size 1280x720 --shots folder --every 60    draws to files
+//   --wav sound.wav --bench 1                                                 how long each part of a build takes, in ms
 //   --wav sound.wav --hear                                                    prints what the listener makes of it
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_FAILURE_USERMSG
@@ -154,6 +155,26 @@ static std::vector<std::string> orders() {
     return out;
 }
 
+// Liquid has no grains to spare, but it's soft all over, so it can do with fewer lines. It tries more again now and then, and
+// waits longer each time that was too many.
+struct Sharpness {
+    std::vector<double> costs;
+    int tall = 1080;
+    double again = 0, wait = 30;
+    void saw(double cost, double budget, double now) {
+        costs.push_back(cost);
+        if (costs.size() < 4) return;
+        double part = middle(costs) / budget;
+        costs.clear();
+        static constexpr int steps[] = {540, 630, 720, 810, 900, 1080};
+        if (part > 0.88) {
+            for (int s : steps) if (s < tall && s >= tall * std::sqrt(0.7 / part)) { tall = s; again = now + wait, wait = std::min(1800.0, wait * 2); return; }
+            if (tall > 540) tall = 540, again = now + wait, wait = std::min(1800.0, wait * 2);
+        } else if (now > again)
+            for (int s : steps) if (s > tall && part * s * s / tall / tall < 0.8) { tall = s; return; }
+    }
+};
+
 // How many grains this computer can manage: as many as fit in four fifths of the time there is for a picture.
 struct Governor {
     std::vector<double> costs;
@@ -264,13 +285,18 @@ int main(int argc, char** argv) {
             }
             int frames = int(number("frames", 600)), every = int(number("every", 60));
             std::vector<uint8_t> px(size_t(w) * h * 4);
+            const bool bench = o.count("bench");
+            std::map<int, std::vector<double>> times; // by beat, eight at a time
             for (int f = 0; f < frames; f++) {
                 size_t a = size_t(f) * 800 % sound.size();
                 listener.push(&sound[a], std::min<size_t>(800, sound.size() - a));
                 music.hear(listener, 1 / 60.0);
+                if (bench) glFinish();
+                double began = seconds();
                 if (visual == "liquid") liquid.draw({canvas.frame, w, h}, listener, f / 60.0, 1 / 60.0);
                 else build.draw({canvas.frame, w, h}, music);
                 overlay.draw({canvas.frame, w, h}, f / 60.0, 1 / 60.0, visual != "liquid");
+                if (bench) glFinish(), times[visual == "liquid" ? 0 : int(build.at() / 8)].push_back((seconds() - began) * 1000);
                 if (f % every || !o.count("shots")) continue;
                 glBindFramebuffer(GL_FRAMEBUFFER, canvas.frame);
                 glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
@@ -280,6 +306,7 @@ int main(int argc, char** argv) {
                 std::snprintf(name, sizeof name, "%s/%05d.png", o["shots"].c_str(), f);
                 stbi_write_png(name, w, h, 4, px.data(), w * 4);
             }
+            for (auto& [part, t] : times) std::printf("beats %d-%d: %.1f ms\n", part * 8, part * 8 + 8, middle(t));
             std::printf("{\"chip\":%s,\"beat\":%.2f,\"error\":%d}\n", quote(chip ? chip : "").c_str(), build.at(), int(glGetError()));
             return glGetError() ? 1 : 0;
         }
@@ -293,10 +320,12 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
 
         Governor governor;
+        Sharpness sharpness;
         std::vector<double> gaps, costs;
         struct { std::string name; double until = 0; std::vector<double> gaps, costs; int grains = 0; } test;
         double last = seconds(), told = last, tried = last, looked = 0, said = 0;
-        auto change = [&](const std::string& to) { if (to == "build" || to == "liquid") visual = to; governor.costs.clear(); };
+        double changed = last;
+        auto change = [&](const std::string& to) { if (to == "build" || to == "liquid") visual = to; governor.costs.clear(), sharpness.costs.clear(), changed = last; };
         while (!stopping) {
             for (SDL_Event e; SDL_PollEvent(&e);) {
                 if (e.type == SDL_QUIT) stopping = 1;
@@ -342,13 +371,13 @@ int main(int argc, char** argv) {
             }
 
             SDL_GL_GetDrawableSize(window, &w, &h);
-            int tall = lines > 0 ? int(lines) : std::min(h, 1080), broad = int(std::round(double(w) / h * tall));
+            int tall = lines > 0 ? int(lines) : std::min(h, visual == "liquid" ? sharpness.tall : 1080), broad = int(std::round(double(w) / h * tall));
             bool direct = tall == h;
             if (!direct) canvas.size(broad, tall, GL_RGBA8, GL_UNSIGNED_BYTE, true);
             Screen to = direct ? Screen{0, w, h} : Screen{canvas.frame, broad, tall};
-            // Twice a second, time one picture from start to finish. Waiting for it costs a little, so not every one.
+            // Now and then, time one picture from start to finish. Waiting for it costs a little, so not every one.
             const bool resting = overlay.idle(); // only a clock: nothing else needs drawing, and not often
-            bool timing = !resting && now - looked > 0.5;
+            bool timing = !resting && now - looked > (now - changed < 20 ? 0.5 : 1.5); // it settles soon
             double began = 0;
             if (timing) glFinish(), began = seconds();
             if (resting) SDL_Delay(200);
@@ -367,6 +396,7 @@ int main(int argc, char** argv) {
                 costs.push_back(cost);
                 if (test.until) test.costs.push_back(cost);
                 if (visual == "build" && build.busy()) governor.saw(cost, 1000 / hz, build.count);
+                if (visual == "liquid" && lines <= 0) sharpness.saw(cost, 1000 / hz, now);
             }
             SDL_GL_SwapWindow(window);
             gaps.push_back(gap * 1000);

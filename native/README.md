@@ -15,6 +15,7 @@ On a Pi with 64-bit Raspberry Pi OS that already runs Fidelity, with the TV on, 
 curl -fsSL https://raw.githubusercontent.com/Northcoded/fidelity/native-first/native/try.sh | bash            # until Ctrl+C
 curl -fsSL https://raw.githubusercontent.com/Northcoded/fidelity/native-first/native/try.sh | bash -s stay    # until the Pi restarts
 systemctl --user stop fidelity-native                                                                         # or choose Web version in its menu
+python3 ~/.local/share/fidelity-native/app.py speed                                                           # how smoothly it runs
 ```
 
 The same command fetches the newest version. When it stops, for whatever reason, the web version comes back. It's one
@@ -31,3 +32,12 @@ permissions are the same in both. Sound is never saved.
   web version does. `tests/colours.py`: a cover's colours reach the screen untouched.
 - GitHub builds the Pi's version on every push to `native-first`, with SDL built in, and puts it in the release
   [`native-trial`](https://github.com/Northcoded/fidelity/releases/tag/native-trial).
+
+## Later
+
+- **Music videos.** YouTube's own player, full screen, muted, and lined up with the record; native comes back when the song
+  ends. Needs Chromium while a video is on, and a YouTube Data API key to find videos. Nothing may cover or change the
+  player, and videos aren't downloaded. Sync: start from the song's position, let the remote nudge it, and remember that
+  for each song, since videos have intros and other edits. Next to it, a folder of the owner's own video files, which can be
+  blended with the cover, the grains and the glow.
+- More of Living Cover, then the shader visuals, the real projectM, and the decks. Then an OS image around it.

@@ -3,6 +3,7 @@
 
   app.py            show it on the TV, until Ctrl+C or "Web version" in its menu
   app.py --any      the same, on whatever computer this is
+  app.py speed      how smoothly it has been running, to read or to paste
 
 It follows the record, fetches its cover and lyrics, and minds the menu, the TV's remote and phones. All of that goes
 through Fidelity's own server, the same one the web version uses. The normal Fidelity comes back when this ends, however
@@ -213,6 +214,7 @@ class App:
         self.code_until, self.choosing, self.albums = 0, False, None
         self.told, self.told_at, self.beat_at = "", 0, 0
         self.stage_busy = False
+        self.speeds, self.speed_at = {}, time.monotonic()
 
     # ---------- the drawing program
 
@@ -629,6 +631,18 @@ class App:
                     "music": self.ear.music, "bpm": s.get("bpm"), "sound": round(self.ear.db), "room": round(self.ear.floor), "mic": self.mic, "render_sample": not self.idle(), "names": f.state if f else "not naming records"}  # fmt: skip
             self.work(lambda: ask("/api/heartbeat", beat, 5))
 
+    def keep_speed(self):
+        """The last few minutes of each visual, in a small file: only how fast it draws, nothing about the music."""
+        s, now = self.stat, time.monotonic()
+        if not self.idle() and s.get("cost"):
+            self.speeds[s["visual"]] = [*self.speeds.get(s["visual"], []), [s[k] for k in ("fps", "gap_p95", "cost_p95", "height", "grains")]][-300:]
+        if now - self.speed_at > 30 and self.speeds:
+            self.speed_at = now
+            try:
+                (STATE / "native-speed.json").write_text(json.dumps({"version": version(), "screen": f"{s.get('screen')} at {s.get('hz')} Hz", "visuals": self.speeds}))
+            except OSError:
+                pass
+
     # ---------- the server's messages: the TV's remote, phones, and naming
 
     def events(self):
@@ -671,6 +685,7 @@ class App:
                 self.ear.music = bool(music)
             elif "stat" in said:
                 self.stat = said
+                self.keep_speed()
             elif "key" in said:
                 self.press(said["key"])
             elif "accent" in said:
@@ -737,7 +752,34 @@ class App:
                 continue
 
 
+def version():
+    try:
+        return (HERE / "VERSION").read_text().strip()[:8]
+    except OSError:
+        return "unpacked"
+
+
+def speed():
+    kept = load(STATE / "native-speed.json", {})
+    if not kept:
+        return say("Nothing yet. Leave native Fidelity on for a minute with a record playing, and try again.")
+    say(f"Native {kept['version']}, screen {kept['screen']}")
+    say(f"{'':12}{'typical':>9}{'worst tenth':>13}{'stutter':>9}{'work':>9}   drawn")
+    for name, rows in kept["visuals"].items():
+        fps, gaps, costs = (sorted(r[i] for r in rows) for i in range(3))
+        low, high = fps[len(fps) // 10], costs[len(costs) * 9 // 10]
+        drawn = f"{rows[-1][3]}p" + (f", {rows[-1][4]:,} grains" if name == "build" else "")
+        say(f"{next((v[1] for v in VISUALS if v[2] == name), name):12}{fps[len(fps) // 2]:>5.0f} fps{low:>9.0f} fps{gaps[len(gaps) // 2]:>6.0f} ms{high:>6.1f} ms   {drawn}")
+    for what, command in (("Temperature", "measure_temp"), ("Throttled", "get_throttled")):
+        try:
+            say(f"{what}: " + subprocess.run(["vcgencmd", command], text=True, capture_output=True, timeout=4).stdout.strip().split("=")[-1])
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
 def main():
+    if "speed" in sys.argv:
+        return speed()
     env = desktop() or (dict(os.environ) if "--any" in sys.argv else None)
     if not env:
         sys.exit("The TV's desktop isn't running, so there's nowhere to show it. Turn the TV on, restart the Pi, and try again.")

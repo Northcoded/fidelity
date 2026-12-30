@@ -16,6 +16,7 @@ struct Cover {
     int size = 0;
     std::vector<uint8_t> pixels;             // size x size, RGBA, top row first
     std::vector<Grain> grains;               // in no order, so that any number of them is a fair sample
+    std::vector<uint32_t> order[4];          // for each way to build: the grains, first to land first
     std::vector<uint8_t> landing, dust;      // per seat, bottom row first: when it's filled, by each of the four ways; and a die
     std::vector<float> relief;               // SMALL x SMALL, bottom row first, 0 .. 1.15
     std::vector<uint8_t> spill;              // SPILL x SPILL, RGBA
@@ -191,6 +192,13 @@ private:
             dust[i] = g.dice[1];
         }
         std::shuffle(grains.begin(), grains.end(), roll);
+        for (int k = 0; k < 4; k++) {
+            uint32_t at[257] = {};
+            for (auto& g : grains) at[g.land[k] + 1]++;
+            for (int i = 0; i < 256; i++) at[i + 1] += at[i];
+            order[k].resize(grains.size());
+            for (uint32_t i = 0; i < grains.size(); i++) order[k][at[grains[i].land[k]]++] = i;
+        }
     }
 
     // Up to five distinct hues, weighted by how vivid they are: Liquid's inks.

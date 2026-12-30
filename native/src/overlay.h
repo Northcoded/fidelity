@@ -123,7 +123,8 @@ class Overlay {
     // ---------- shapes
 
     Program box, words, image, pane, shrink;
-    Target half, blurred[2]; // what is behind the glass, small and out of focus
+    Target half, soft_[2], behind; // what is behind the glass, small and out of focus
+    int focusing = -1;             // how far along the next one is
     GLuint thumb = 0, code = 0;
     double scale = 1, dx = 0, dy = 0, fade = 1;
     int W = 1920, H = 1080;
@@ -142,32 +143,36 @@ class Overlay {
     // Black glass: what is behind it shows through, dark and out of focus, with a little light along the edge.
     void glass(double x, double y, double w, double h, double round) {
         place(pane, x, y, w, h);
-        look(0, blurred[0].colour);
+        look(0, behind.colour);
         glUniform2f(pane["size"], float(w * scale), float(h * scale)), glUniform2f(pane["screen"], float(W), float(H));
         pane.set("t", 0), pane.set("round_", round * scale), pane.set("line", std::max(1.0, 1.5 * scale)), pane.set("a", fade);
         quad();
     }
-    // Only when there is glass to see: a small copy of the picture, blurred twice.
+    // Only when there is glass to see: a small copy of the picture, blurred twice. Nobody sees that it's a few pictures late,
+    // so it's spread over five of them: none of them gets much slower, and all of it costs a fifth.
     void focus(const Screen& to) {
         glDisable(GL_BLEND);
         half.size(480, 270, GL_RGBA8, GL_UNSIGNED_BYTE, false);
-        for (auto& b : blurred) b.size(240, 135, GL_RGBA8, GL_UNSIGNED_BYTE, false);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, to.frame);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, half.frame);
-        glBlitFramebuffer(0, 0, to.w, to.h, 0, 0, half.w, half.h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        for (Target* t : {&soft_[0], &soft_[1], &behind}) t->size(240, 135, GL_RGBA8, GL_UNSIGNED_BYTE, false);
+        const bool all = focusing < 0; // just appeared: it can't wait
+        if (all || focusing == 0) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, to.frame);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, half.frame);
+            glBlitFramebuffer(0, 0, to.w, to.h, 0, 0, half.w, half.h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        }
         shrink.use();
         shrink.set("t", 0);
         glViewport(0, 0, 240, 135);
-        GLuint from = half.colour;
+        const Target* way[] = {&half, &soft_[0], &soft_[1], &soft_[0], &behind};
         for (int i = 0; i < 4; i++) {
-            Target& into = blurred[(i + 1) & 1];
-            glBindFramebuffer(GL_FRAMEBUFFER, into.frame);
-            look(0, from);
+            if (!all && focusing != i + 1) continue;
+            glBindFramebuffer(GL_FRAMEBUFFER, way[i + 1]->frame);
+            look(0, way[i]->colour);
             float wide = i < 2 ? 1.f : 2.2f;
             glUniform2f(shrink["step_"], i & 1 ? 0 : wide / 240, i & 1 ? wide / 135 : 0);
             fill();
-            from = into.colour;
         }
+        focusing = all ? 0 : (focusing + 1) % 5;
         glBindFramebuffer(GL_FRAMEBUFFER, to.frame);
         glViewport(0, 0, W, H);
         glEnable(GL_BLEND);
@@ -320,6 +325,7 @@ public:
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         if (menuF.v > 0 || codeF.v > 0 || tipF.v > 0 || detailF.v > 0 || menuOn || codeOn || tipOn || !details.empty() || (!bare && (cardOn || cardF.v > 0))) focus(to);
+        else focusing = -1;
         if (idleF.to(idleOn, dt, 2, 0.5)) drawIdle(now);
         if (!idle()) {
             drawSung(dt, bare);

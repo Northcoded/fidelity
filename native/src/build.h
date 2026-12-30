@@ -98,11 +98,15 @@ void main(){vec2 q=(v-.5)*2.*vec2(.4245*wide,.4245);float L=length(q),ang=atan(q
  for(int y=-1;y<2;y++)for(int x=-1;x<2;x++)z+=pow(textureLod(cover,vec2(.5+q.x*.55+float(x)*.055,.5-q.y*.62+float(y)*.055),6.5).rgb,vec3(2.2))*float((2-abs(x))*(2-abs(y)))/16.;
  l+=z*.045*(1.-dark)*exp(-L*L*.55)*(.8+.35*beat);l*=exp(-L*L*2.4);o=vec4(pow(l,vec3(1./2.2)),1.);})";
     static constexpr const char* WALL = R"(#version 300 es
-precision highp float;in vec2 v;uniform sampler2D room;uniform float t;out vec4 o;
-void main(){o=vec4(texture(room,v).rgb+(fract(sin(dot(mod(gl_FragCoord.xy,256.),vec2(12.9898,78.233))+t)*43758.5453)-.5)/255.,1.);})";
+precision highp float;in vec2 v;uniform mediump sampler2D room,grit;uniform vec2 shift;out vec4 o;
+void main(){o=vec4(texture(room,v).rgb+(texelFetch(grit,ivec2(gl_FragCoord.xy+shift)&127,0).r-.5)/255.,1.);})";
 
     Program grain[4], haze[4], loose, whole, room, wall;
     GLuint seats = 0, seatsAt = 0, net = 0, netAt = 0, netPlaces = 0, netRelief = 0, corners = 0, history = 0;
+    GLuint queue = 0, grit = 0;       // the grains in the order they land, and a little noise against banding
+    std::array<GLsizei, 257> passed{}; // how many of them have landed by each moment
+    int queued = 0, queuedWay = -1;
+    long frame = 0;
     GLuint cover = 0, landing = 0, dust = 0, spill = 0;
     Target small;
     std::unique_ptr<Cover> now, next;
@@ -135,7 +139,26 @@ void main(){o=vec4(texture(room,v).rgb+(fract(sin(dot(mod(gl_FragCoord.xy,256.),
             }
         glBindBuffer(GL_ARRAY_BUFFER, netRelief);
         glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(z.size() * 4), z.data(), GL_STATIC_DRAW);
+        landed.clear();
+        for (auto& g : now->grains) landed.push_back({g.land[0], g.land[1], g.land[2], g.land[3]});
+        queuedWay = -1;
         now->grains = {}, now->landing = {}, now->pixels = {}; // the graphics chip has them now
+    }
+
+    std::vector<std::array<uint8_t, 4>> landed; // when each grain does
+    // Which grains to draw, once for every build. Those that have sat for a moment are behind the sharp cover, so they don't
+    // have to be worked out again and again: drawing starts after them.
+    void line() {
+        if (queued == count && queuedWay == way) return;
+        std::vector<uint32_t> list;
+        list.reserve(size_t(count));
+        passed.fill(0);
+        for (uint32_t i : now->order[way]) if (i < uint32_t(count)) list.push_back(i), passed[landed[i][size_t(way)] + 1u]++;
+        for (size_t i = 0; i < 256; i++) passed[i + 1] += passed[i];
+        glBindVertexArray(seatsAt);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, queue);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(list.size() * 4), list.data(), GL_DYNAMIC_DRAW);
+        queued = count, queuedWay = way;
     }
 
 public:
@@ -153,6 +176,7 @@ public:
 
         glGenVertexArrays(1, &seatsAt);
         glGenBuffers(1, &seats);
+        glGenBuffers(1, &queue);
         glBindVertexArray(seatsAt);
         glBindBuffer(GL_ARRAY_BUFFER, seats);
         constexpr int step = sizeof(Cover::Grain);
@@ -184,6 +208,10 @@ public:
         glGenBuffers(1, &net);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, net);
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(order.size() * 2), order.data(), GL_STATIC_DRAW);
+        std::mt19937 roll(1);
+        std::vector<uint8_t> noise(128 * 128);
+        for (auto& n : noise) n = uint8_t(roll());
+        grit = texture(GL_R8, 128, 128, GL_RED, GL_UNSIGNED_BYTE, noise.data(), true);
         history = texture(GL_R8, Music::PAST, 1, GL_RED, GL_UNSIGNED_BYTE, nullptr);
     }
 
@@ -205,6 +233,12 @@ public:
             if (next) dress();
             if (!now) return;
         }
+
+        frame++;
+        if (busy()) line();
+        // Everything before this has landed and been covered up. In the wind, all of them fly again.
+        const int over = age > 30 * BEAT ? 0 : int(clamp((age - 1.05) / Cover::LANDED * 255, 0, 255));
+        const GLsizei skip = passed[size_t(over)];
 
         // The camera: close and still while the song holds back, wide and restless when it opens up.
         double beats = age / BEAT, finished = smooth((beats - 15) / 5) * (1 - smooth((beats - 36) / 3)), lift = m.song.lift;
@@ -233,12 +267,15 @@ public:
             p.set("kick", m.kick), p.set("voice", m.voice), p.set("glow", glow), p.set("much", 0.055);
             p.set("grow", std::sqrt(double(MOST) / count)), p.set("px", px * (glow ? small.h : to.h));
             glBindVertexArray(seatsAt);
-            glDrawArrays(GL_POINTS, 0, n);
+            if (glow || flip) glDrawArrays(GL_POINTS, 0, n); // any few will do
+            else if (n > skip) glDrawElements(GL_POINTS, n - skip, GL_UNSIGNED_INT, reinterpret_cast<void*>(size_t(skip) * 4));
         };
 
         // The room, small, with a soft glow around the grains that are in the air.
+        // It's soft all over, so half as often is enough.
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_BLEND);
+        if (frame & 1) { // odd ones, so also the first
         glBindFramebuffer(GL_FRAMEBUFFER, small.frame);
         glViewport(0, 0, small.w, small.h);
         room.use();
@@ -252,6 +289,7 @@ public:
             throwGrains(haze[way], false, 2500, 3.2);
             glDisable(GL_BLEND);
         }
+        }
 
         glBindFramebuffer(GL_FRAMEBUFFER, to.frame);
         glViewport(0, 0, to.w, to.h);
@@ -259,7 +297,9 @@ public:
         glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
         wall.use();
         look(5, small.colour);
-        wall.set("room", 5), wall.set("t", std::fmod(m.motion, 100));
+        look(6, grit);
+        wall.set("room", 5), wall.set("grit", 6);
+        glUniform2f(wall["shift"], float(frame * 37 % 128), float(frame * 61 % 128));
         fill();
 
         glEnable(GL_DEPTH_TEST);

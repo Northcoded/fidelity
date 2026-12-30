@@ -213,6 +213,17 @@ class Buttons(unittest.TestCase):
         self.assertNotIn("\n", card)
         self.assertEqual(card.count("\t"), 4)
 
+    def test_speed_report(self):
+        self.app.ear.music = True
+        for fps in (60, 60, 30):
+            self.app.speed_at = 0
+            self.app.handle("native", {"stat": "", "visual": "build", "fps": fps, "gap_p95": 17, "cost": 9, "cost_p95": 11, "height": 1080, "grains": 150000, "screen": "1920x1080", "hz": 60})
+        with patch.object(native, "say") as said:
+            native.speed()
+        text = "\n".join(c.args[0] for c in said.call_args_list)
+        self.assertIn("150,000 grains", text)
+        self.assertRegex(text, r"Your cover +60 fps +30 fps +17 ms +11.0 ms")
+
     def test_sides(self):
         sides, album = native.Sides(self.app.settings), {"id": "1", "tracks": [{}] * 10}
         self.assertEqual(sides.track(album, 4, 100, 0), ["A", True])
