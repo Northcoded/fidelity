@@ -248,8 +248,9 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
                 return self.reply({"error": str(problem) or type(problem).__name__}, status=502)
 
         def do_POST(self):
-            size, most = int(self.headers.get("Content-Length") or 0), 2_000_000 if self.path == "/api/identify" else 50_000
-            if not self.local() or size > most or self.path not in ("/api/heartbeat", "/api/identify", "/api/album", "/api/names", "/api/stage", "/api/phones", "/api/confirmed", "/api/listens", "/api/projectm/recovery", "/api/projectm/profile", "/api/projectm/bench"):
+            length = self.headers.get("Content-Length") or "0"
+            size, most = int(length) if length.isascii() and length.isdigit() else -1, 2_000_000 if self.path == "/api/identify" else 50_000
+            if not self.local() or not 0 <= size <= most or self.path not in ("/api/heartbeat", "/api/identify", "/api/album", "/api/names", "/api/stage", "/api/phones", "/api/confirmed", "/api/listens", "/api/projectm/recovery", "/api/projectm/profile", "/api/projectm/bench"):
                 self.close_connection = True
                 return self.reply({"error": "Not found"}, status=404)
             body = self.rfile.read(size)

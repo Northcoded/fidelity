@@ -1,6 +1,6 @@
 // The host: starts the microphone, runs one scene at a time, keeps it smooth, and handles the remote.
 import { load, setOf, SETS } from "./scenes/index.js";
-import { profile, quality } from "./performance.js";
+import { profile, quality, PI, STRONG } from "./performance.js";
 import { openMic } from "./mic.js";
 import { openDemo, demoNames } from "./demo.js";
 import { follow, fromServer } from "./names.js";
@@ -18,6 +18,7 @@ import { referenceSync } from "./reference-sync.js";
 import { audioFeatures, visualEnergy } from "./audio-features.js";
 import { sides } from "./sides.js";
 import { cardTimer, pacer, tune } from "./listening.js";
+import { gentleAudio, gentleSignal, SLOW } from "./gentle.js";
 
 const $ = (id) => document.getElementById(id);
 const version = document.querySelector("meta[name=version]").content;
@@ -55,7 +56,7 @@ const depth =
     .catch(() => false));
 const scenes = [...await load(!modest, depth)];
 
-const stats = profile(), upgrade = quality();
+const stats = profile(), upgrade = quality(modest ? PI : STRONG);
 let lastDraw = 0, menuFrame = false, uiInteractionAt=-Infinity;
 const card = cardTimer(), due = pacer(), skipped = new Set();
 const timing = benchmark(saved, version), vinyl = sides(saved);
@@ -63,11 +64,14 @@ for (const [id, row] of Object.entries(timing.data.rows)) {
   if (!id.startsWith("acid:") && row?.fps < 19 && id !== "vu" && (row.height <= 360 || scenes.find(s => s.id === id)?.fixed)) skipped.add(id);
 }
 let sweep = null, autoTried = false;
-const options = { "Now playing": ["Automatic", "Periodic", "Always", "Minimal"], "Idle": ["Clock", "Black", "Visual"], "Reference sync": ["Off", "Named tracks", "Manual"] };
+const options = { "Motion": ["Full", "Gentle"], "Now playing": ["Automatic", "Periodic", "Always", "Minimal"], "Idle": ["Clock", "Black", "Visual"], "Reference sync": ["Off", "Named tracks", "Manual"] };
 const settings = Object.fromEntries(Object.entries(options).map(([key, values]) => {
   const old = saved.get(key);
   return [key, values.includes(old) ? old : values[0]];
 }));
+if (!saved.get("Motion") && matchMedia("(prefers-reduced-motion: reduce)").matches) settings.Motion = "Gentle";
+const gentle = () => settings.Motion === "Gentle";
+$("stage").classList.toggle("gentle", gentle());
 let awakeUntil = 0, idle = false, lastCover = "", minute = -1;
 function rest(now, music) {
   const mode = settings.Idle;
@@ -134,6 +138,7 @@ addEventListener("resize", () => {
 
 function screen(title, text, actions = []) {
   const root = $("screen");
+  if (root.hidden) screenSince = performance.now();
   root.classList.toggle("starting", title === "Waiting for the microphone" || title === "Starting");
   root.hidden = false;
   root.innerHTML = "<h1></h1><p></p>";
@@ -147,6 +152,16 @@ function screen(title, text, actions = []) {
   row.firstChild.focus();
   return root;
 }
+
+// Nothing bright may sit still for hours on an OLED. The card and the start screen wander a little, too slowly
+// to notice, and a start screen that nobody is using goes dim.
+let screenSince = 0;
+setInterval(() => {
+  const now = performance.now(), t = now / 1000;
+  $("stage").style.setProperty("--x", (40 * Math.sin(t / 47)).toFixed(1) + "px");
+  $("stage").style.setProperty("--y", (26 * Math.sin(t / 61)).toFixed(1) + "px");
+  $("screen").classList.toggle("resting", !$("screen").hidden && now - Math.max(screenSince, uiInteractionAt) > 120000);
+}, 1000);
 
 function tip(text, ms = 4000) {
   $("tip").textContent = text;
@@ -419,8 +434,8 @@ function show(needle = false) {
     run = scene.create({
       stage: $("scene"),
       canvas,
-      signal: input.listener,
-      audio: input.audio,
+      signal: gentle() ? gentleSignal(input.listener) : input.listener,
+      audio: gentle() && input.audio ? gentleAudio(input.audio) : input.audio,
       timing,
       playhead,
       palette: record?.palette || HOUSE,
@@ -556,12 +571,12 @@ function direct() {
   const quiet = l.env(0).pad < 0.25;
   const to = crew().tick({
     current: scenes[wantScene].id,
-    energy: input.audio ? visualEnergy(input.audio.current) : l.energy,
-    likes: theme().likes,
+    energy: Math.min(gentle() ? 0.35 : 1, input.audio ? visualEnergy(input.audio.current) : l.energy),
+    likes: gentle() ? { ...theme().likes, acid: 0 } : theme().likes, // nobody can say how wild its next preset is
     quiet,
     busy: live.scene !== scenes[wantScene] || live.run.busy?.(),
-    moment: live.run.moment?.(),
-    event: input.audio?.current.structure?.event,
+    moment: gentle() ? undefined : live.run.moment?.(),
+    event: gentle() ? undefined : input.audio?.current.structure?.event,
   });
   if (to) {
     const next = skipped.has(to) ? (skipped.has("vu") || live.scene.id === "vu" ? live.scene.id : "vu") : to;
@@ -600,7 +615,7 @@ function keepSmooth() {
   if (live.warm-- > 0) return;
   live.slow = fps < (modest ? 25 : 42) ? live.slow + 1 : 0;
   const key = live.scene.engine || live.scene.id;
-  const higher = modest && !params.has("height")
+  const higher = !params.has("height")
     ? upgrade(key,live.height,live.full,fps,performance.now(),input.listener.music) : live.height;
   if (higher === live.height && live.slow < (modest ? 3 : 6)) return;
   const height = higher > live.height ? higher : tune(live.height, fps, modest);
@@ -611,7 +626,9 @@ function keepSmooth() {
     }
     return;
   }
-  saved.set("height." + (live.scene.engine || live.scene.id), { version, height });
+  saved.set("height." + key, height === live.full ? null : { version, height });
+  // On a computer, one that would have to start again to get sharper waits until it next comes up.
+  if (height > live.height && !live.scene.resizes && !modest) return;
   if (live.scene.resizes) {
     Object.assign(live, { height, slow: 0, warm: 3, sample: sample() });
     if(live.scene.id==="projectm"&&live.run.resize)live.run.resize(Math.round(height*16/9),height);
@@ -707,12 +724,16 @@ function frame(now) {
   }
   // Worker projectM owns its own GL context; the other renderers release
   // frame slots while the menu is visible or a control is being painted.
-  live.run.priority?.(navigating);
-  if(navigating&&!live.run.priority && (now-uiInteractionAt<100 || (lastDraw&&now-lastDraw<65)))return;
+  // A computer with a graphics card has plenty for both.
+  live.run.priority?.(navigating && modest);
+  if(navigating&&modest&&!live.run.priority && (now-uiInteractionAt<100 || (lastDraw&&now-lastDraw<65)))return;
   if (lastDraw && !navigating && !changing && !document.hidden) stats.frame(now-lastDraw);
   const elapsed = lastDraw ? Math.min(.2,(now-lastDraw)/1000) : dt;
   lastDraw = now;
-  try { live.run.frame(now / 1000, elapsed, visible); }
+  // projectM runs on its own clock, and only needs ours to know when to change preset.
+  const slower = gentle() && live.scene.id !== "projectm" ? SLOW : 1;
+  live.clock = (live.clock ?? now / 1000) + elapsed * slower;
+  try { live.run.frame(slower < 1 ? live.clock : now / 1000, elapsed * slower, visible); }
   catch (error) {
     if (live.scene.experimental) disableGPU("WebGPU error");
     else recoverScene(live.scene, error);
@@ -968,6 +989,10 @@ const menu = makeMenu($("menu"), () => [
       settings[name] = values[(values.indexOf(settings[name]) + by + values.length) % values.length];
       saved.set(name, settings[name]);
       if (name === "Now playing") card.song(performance.now());
+      if (name === "Motion") {
+        $("stage").classList.toggle("gentle", gentle());
+        if (live && !changing) show();
+      }
       if (name === "Reference sync") {
         input?.sync?.close();
         if (input?.sync && settings[name] !== "Off") tip("Reference: " + settings[name], 2500);

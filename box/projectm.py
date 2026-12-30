@@ -89,6 +89,8 @@ class Pack:
             return {"groups": list(self.groups.items())}
 
     def read(self, number):
+        if self.archive is None:
+            self.catalog()  # the server was restarted while the page stayed open
         if not 0 <= number < len(self.entries):
             return None
         item = self.entries[number]

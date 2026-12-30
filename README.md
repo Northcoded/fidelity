@@ -45,6 +45,10 @@ Living Cover and a few other visuals need a real graphics card, so a Pi doesn't 
 
 **Record** keeps its original reveal. As the card fades, a spinning centre label uses the cover and a pickup sweeps over the grooves. The arm approximates a twenty-minute side. Choose Original, Amber or Smoke under Vinyl. Reel to reel and Cassette follow the music with moving spools. VU meters respond to low and high sounds from the same microphone.
 
+**Motion** can be set to Gentle: about half the speed, no jumping on the beat, and calmer choices when the visual changes by itself. It starts that way if the computer asks for reduced motion. MilkDrop visuals (Acid and projectM) react less, but still move at the speed their presets were written for, so Gentle never picks Acid by itself.
+
+The card and the start screen wander slowly by a few pixels, and a start screen that nobody is using goes dim, so nothing burns in.
+
 **Idle** switches to a dim clock and the last available cover after 90 seconds of silence. Choose Black to blank the picture or Visual to keep rendering. Listening continues. Music or remote input wakes the screen.
 
 Acid skips individual presets measured below 19 fps during music at 360p, including when you select Acid yourself. These exclusions survive updates. **System → Test visuals** clears them so presets can be measured again. The Pi switches presets without rendering two at once. If a visual fails, Fidelity tries Turntable, then VU meters.
@@ -81,9 +85,9 @@ Use the JSON export to compare days or share a report manually. Each row groups 
 
 ### Recovery and optional Pi settings
 
-**Restart and update** with `~/.local/bin/fidelity restart`. This checks for a release and starts it immediately, even during a record. Desktop autostart does the same after a Pi reboot. Each startup fetch has an eight-second timeout. If the network is unavailable, the installed version starts and the timer retries later. Background updates still wait for the music to stop.
+**Restart and update** with `~/.local/bin/fidelity restart`. This checks for a release and starts it immediately, even during a record. Desktop autostart does the same after a Pi reboot. Each startup fetch has an eight-second timeout. If the network is unavailable, the installed version starts and the timer retries later. Background updates still wait for the music to stop. A new version is only installed once its tests have passed on GitHub; if GitHub gives no answer, the Pi waits half an hour and then goes ahead.
 
-Run `~/.local/bin/fidelity status` to check HDMI detection and recent page activity. Reconnect the TV and select its input. The minute timer checks for a display returning after a disconnect and retries a stalled, previously working kiosk twice. It cannot repair a cable or force an undetected TV online. A lost microphone retries automatically. If Git reports a locked shallow-fetch cache, the updater tries a fresh separate cache and leaves the old one untouched. Four recovery slots bound disk growth; if exhausted, inspect the retained caches after stopping updates. For empty installed files, repeat the installer above. It checks the release and rebuilds the launcher and service files.
+Run `~/.local/bin/fidelity status` to check HDMI detection and recent page activity. Reconnect the TV and select its input. If the TV page stops, it is started again: twice within a couple of minutes, then after 5 and 15 minutes, then every half hour until it works, on the VU meters in case the last visual was the problem. A display returning after a disconnect restarts it at once. It cannot repair a cable or force an undetected TV online. A lost microphone retries automatically. If Git reports a locked shallow-fetch cache, the updater tries a fresh separate cache and leaves the old one untouched. Four recovery slots bound disk growth; if exhausted, inspect the retained caches after stopping updates. For empty installed files, repeat the installer above. It checks the release and rebuilds the launcher and service files.
 
 **Boot logo** is optional. On a desktop Pi using Plymouth with the script plugin and splash enabled, run the following after the update. The theme changes the system splash and rebuilds the initramfs. The desktop may still appear briefly before Chromium opens. Keep power connected until the command finishes.
 
@@ -112,6 +116,8 @@ docker compose up -d
 To use a phone as a remote, set `FIDELITY_ADDRESS` to the computer's address and let port 8799 through its firewall.
 
 Then open <http://localhost:8798> **on that same computer**. Browsers only allow the microphone on `localhost` or over https, so to open it from another device, put it behind a reverse proxy with https and set `FIDELITY_NAMES` to its address. The microphone used is always the one on the device showing the page.
+
+Port 8798 is published to that computer only (`127.0.0.1`). Leave it that way: the TV page has no password, so anything that can reach it can use the remote and switch naming on. If you run an older copy of the file, change `"8798:8080"` to `"127.0.0.1:8798:8080"`. A reverse proxy on the same computer can still reach it.
 
 A container has no TV remote support; use a phone or a keyboard. Your own covers go in `/data/covers`.
 

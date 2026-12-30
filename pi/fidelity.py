@@ -21,6 +21,7 @@ import fcntl
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -42,6 +43,8 @@ BRANCH = os.environ.get("FIDELITY_BRANCH", "main")
 PORT = int(os.environ.get("FIDELITY_PORT", "8080"))
 PATIENCE = 180  # seconds a page may stay silent before the version is blamed
 TV_PATIENCE = 45  # separate from release rollback
+RETRIES = (TV_PATIENCE, TV_PATIENCE, 300, 900, 1800)  # seconds between restarts of a TV page that won't come back; the last one repeats
+UNTESTED = 1800  # seconds to wait for a new version's test results before going without them
 
 
 def run(*command, **options):
@@ -208,6 +211,11 @@ def tv_report():
     return page
 
 
+def load_time(page):
+    seen = page.get("time", 0)
+    return seen if isinstance(seen, (int, float)) else 0
+
+
 def monitor():
     """Independent timer: detect a frozen page or failed service, never an intentional stop."""
     now = time.time()
@@ -246,8 +254,10 @@ def monitor():
         if not any(line.startswith(("WAYLAND_DISPLAY=", "DISPLAY=")) for line in env.splitlines()):
             return
     problem = failed or stalled or frozen
-    retry_due = not last_restart or now - last_restart > TV_PATIENCE
-    if (returned and active and now-booted > TV_PATIENCE) or (problem and retry_due and old.get("attempts", 0) < 2):
+    # Quickly at first, then less often, but never give up: nobody should have to pull the HDMI cable to get it going.
+    wait = RETRIES[min(old.get("attempts", 0), len(RETRIES) - 1)]
+    retry_due = not last_restart or now - last_restart > wait
+    if (returned and active and now-booted > TV_PATIENCE) or (problem and retry_due):
         why = "HDMI returned" if returned and active else "Kiosk service failed" if failed else "TV page stopped responding"
         say(why + ".")
         if not (returned and active):
@@ -319,6 +329,40 @@ def fetch_release(timeout=120):
         return result
 
 
+def check_results(version):
+    """What GitHub's tests say about a version: True, False, or None while they are running."""
+    repo = re.search(r"github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", SOURCE)
+    if not repo:
+        return True  # not from GitHub: there is nobody to ask
+    request = urllib.request.Request(f"https://api.github.com/repos/{repo[1]}/commits/{version}/check-runs?check_name=check",
+                                     headers={"Accept": "application/vnd.github+json", "User-Agent": "Fidelity"})
+    with urllib.request.urlopen(request, timeout=8) as reply:
+        runs = json.load(reply)["check_runs"]
+    if any(r["status"] == "completed" and r["conclusion"] != "success" for r in runs):
+        return False
+    return True if runs and all(r["status"] == "completed" for r in runs) else None
+
+
+def tested(version):
+    """Wait for a version to pass its tests. If GitHub can't say, don't wait for ever."""
+    now, seen = time.time(), load("checks.json")
+    if seen.get("version") != version:
+        seen = {"version": version, "since": now}
+    if seen.get("passed") is False and now - seen["asked"] < 900:
+        return False
+    try:
+        passed = check_results(version)
+    except (OSError, ValueError, KeyError, TypeError):
+        passed = False if seen.get("passed") is False else None
+    save("checks.json", {**seen, "asked": now, "passed": passed})
+    if passed is False:
+        say(f"{version[:8]} didn't pass its tests. Staying on this version.")
+    elif passed is None and now - seen["since"] > UNTESTED:
+        say(f"No test results for {version[:8]}. Installing it without them.")
+        return True
+    return bool(passed)
+
+
 def update(repair=False, restarting=False):
     if (STATE / "preview").exists():
         if time.time() - (STATE / "preview").stat().st_mtime < 12 * 3600:
@@ -344,6 +388,10 @@ def update(repair=False, restarting=False):
     state = load("state.json")
     if (version == current() and not repair) or version in state.get("bad", []):
         return
+    if current() and not repair and not tested(version):
+        return
+    # A TV page that had already stopped can't change over by itself, and the new version would get the blame.
+    stopped = 0 < load_time(tv_report()) < time.time() - TV_PATIENCE
     archive = subprocess.run([*git, "archive", "--format=tar", version], check=True, capture_output=True).stdout
     try:
         unpack(archive, version)
@@ -355,6 +403,9 @@ def update(repair=False, restarting=False):
         f"Now on {version[:8]}. The TV changes over when the music stops.")
     if not server_answers(version):
         go_back(f"{version[:8]} doesn't start.")
+    elif stopped and not restarting:
+        say("The TV page had stopped, so it starts again with this version.")
+        systemctl("try-restart", "fidelity-tv.service")
 
 
 # ---------- ./dev tv: your unsaved-to-git work, straight onto the TV
@@ -544,10 +595,12 @@ def tv():
             except ProcessLookupError:
                 pass
 
+    # It keeps failing: perhaps because of the visual it was on. Start with the lightest one.
+    light = "&scene=vu" if load("monitor.json").get("attempts", 0) >= 2 else ""
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         child = subprocess.Popen([browser, "--kiosk", "--no-first-run", "--noerrdialogs", "--disable-session-crashed-bubble", "--password-store=basic",
-            "--autoplay-policy=no-user-gesture-required", f"--user-data-dir={BASE / 'chromium'}", f"http://localhost:{PORT}/?listen&pi"])  # fmt: skip
+            "--autoplay-policy=no-user-gesture-required", f"--user-data-dir={BASE / 'chromium'}", f"http://localhost:{PORT}/?listen&pi{light}"])  # fmt: skip
         if stopping:
             stop(signal.SIGTERM, None)
         result = child.wait()

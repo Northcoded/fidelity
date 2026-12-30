@@ -43,3 +43,7 @@ class ProjectMTests(unittest.TestCase):
             self.assertGreater(len(pack.read(2)[1]), 171610)
             self.assertIsNone(pack.read(3))
             self.assertEqual(len(list(state.iterdir())), 1)
+            # The server restarted while the page stayed open: it asks for a preset without asking for the list first.
+            again = projectm.Pack(state)
+            self.addCleanup(lambda: again.archive.close() if again.archive else None)
+            self.assertEqual(again.read(0), ["one", "[preset00]\nzoom=1"])

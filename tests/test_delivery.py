@@ -252,6 +252,22 @@ class PretendPi(unittest.TestCase):
         self.assertIn("missing", self.fidelity("update"))
         self.assertEqual(self.running(), self.first)
 
+    def test_a_tv_page_that_had_already_stopped_is_started_on_the_new_version(self):
+        self.page_says(self.first, ok=True)
+        self.fidelity("update")
+        report = self.home / ".local/share/fidelity/state/heartbeat.json"
+        report.write_text(json.dumps({**json.loads(report.read_text()), "time": time.time() - 600}))
+        second = self.release()
+        self.assertIn("starts again with this version", self.fidelity("update"))
+        self.assertEqual(self.running(), second)
+        self.assertTrue((self.home / "tv-restarted").exists())
+
+    def test_odd_lengths_are_refused_at_once(self):
+        for length in ("-1", "abc", "99999999"):
+            with socket.create_connection(("127.0.0.1", self.port), timeout=3) as s:
+                s.sendall(f"POST /api/heartbeat HTTP/1.1\r\nHost: localhost\r\nContent-Length: {length}\r\n\r\n".encode())
+                self.assertIn(b"404", s.recv(100), length)
+
     def test_a_silent_tv_is_only_blamed_when_it_is_on(self):
         self.page_says(self.first, ok=True)
         second = self.release()

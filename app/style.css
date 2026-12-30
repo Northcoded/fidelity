@@ -20,6 +20,10 @@ html, body { margin: 0; height: 100%; background: #0b0b09; overflow: hidden; }
 #screen p { margin: 20px 0 0; max-width: 1300px; font-size: 30px; line-height: 1.4; color: var(--soft); }
 #screen .actions { display: flex; gap: 24px; margin-top: auto; padding-top: 32px; }
 #screen button { height: 84px; padding: 0 38px; border: 0; border-radius: 8px; background: rgb(229 223 208 / 0.12); color: var(--ivory); font: 600 30px Archivo, Arial, sans-serif; cursor: pointer; }
+/* Dim and wandering when nobody is there: see main.js. */
+#screen > * { translate: var(--x, 0) var(--y, 0); transition: opacity 2s; }
+#screen.resting > * { opacity: 0.3; }
+#screen.resting button:focus { background: rgb(229 223 208 / 0.12); color: var(--ivory); box-shadow: 0 0 0 4px var(--ink), 0 0 0 7px var(--amber); }
 #screen button:focus { outline: none; background: var(--ivory); color: var(--ink); box-shadow: 0 0 0 4px var(--ink), 0 0 0 9px var(--amber); }
 #screen .progress { width: 900px; height: 26px; margin-top: 40px; border-radius: 4px; overflow: hidden; background: rgb(229 223 208 / 0.12); }
 #screen .progress i { display: block; height: 100%; background: var(--amber); transform: scaleX(0); transform-origin: 0 0; }
@@ -45,6 +49,7 @@ html, body { margin: 0; height: 100%; background: #0b0b09; overflow: hidden; }
 .word.beat.settled { font-weight: var(--title-settled, 600); }
 .card { position: absolute; left: 56px; bottom: 56px; max-width: 1200px; display: flex; gap: 28px; padding: 24px 52px 24px 24px; border-radius: 6px; background: var(--card); box-shadow: 0 24px 70px rgb(0 0 0 / 0.5); opacity: 0; transform: translateY(12px); transition: opacity 0.45s, transform 0.55s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .card.on { opacity: 1; transform: translateY(0); }
+#card { translate: calc(var(--x, 0px) * 0.4) calc(var(--y, 0px) * 0.6); }
 .card .gap { width: 208px; height: 208px; flex: none; }
 .card .text { display: flex; flex-direction: column; justify-content: center; min-width: 0; }
 .card .text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -69,6 +74,9 @@ html, body { margin: 0; height: 100%; background: #0b0b09; overflow: hidden; }
 #lyrics .roll > div { height: 124px; line-height: 124px; font-family: var(--words-font, inherit); font-stretch: var(--words-stretch, 100%); font-size: 88px; font-weight: var(--words-weight, 600); letter-spacing: -0.025em; white-space: nowrap; opacity: 0.55; transition: opacity 0.5s, color 0.5s; }
 #lyrics .roll > .past { opacity: 0.3; }
 #lyrics .roll > .now { opacity: 1; color: var(--accent); }
+/* Motion: Gentle. Things fade; they don't slide. */
+.gentle .card, .gentle .card .title.turning { transform: none; }
+.gentle #lyrics .roll { transition: none; }
 /* Where the cover itself is the visual, nothing is laid over it. The card is only words, since the cover is right there. */
 .bare .card { left: 64px; bottom: 52px; max-width: 430px; padding: 0; background: none; box-shadow: none; text-shadow: 0 0 5px rgb(0 0 0 / 0.75), 0 3px 22px rgb(0 0 0 / 0.75); }
 .bare .card img, .bare .card .gap { display: none; }
