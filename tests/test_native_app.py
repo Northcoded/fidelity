@@ -43,7 +43,6 @@ for line in sys.stdin:
     if line.strip() == "quit" and how != "deaf": break
 if how == "deaf": time.sleep(60)
 """
-BEGAN = time.monotonic() - 20
 ALBUM = {"id": "9", "album": "3D Country", "artist": "Geese", "year": "2023", "cover": "/art/new.jpg", "tracks": [{"title": "Cowboy Nudes", "seconds": 200, "artist": "Geese"}]}
 
 
@@ -77,7 +76,7 @@ class Server(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         if self.path == "/api/stage":
             self.server.stages.append(json.loads(body))
-        self.answer({"song": {"title": "Cowboy Nudes", "artist": "Geese", "offset": time.monotonic() - 4 - BEGAN}} if self.path == "/api/identify"
+        self.answer({"song": {"title": "Cowboy Nudes", "artist": "Geese", "offset": time.monotonic() - 4 - self.server.began}} if self.path == "/api/identify"
                     else {"album": ALBUM, "others": [], "known": True} if self.path == "/api/album" else {"ok": True})
 
 
@@ -97,7 +96,7 @@ class OnTheTV(unittest.TestCase):
         (self.home / "state/library/albums.json").write_text(json.dumps([{"cover": None}, {"cover": "/art/../../../tv"}, {"cover": "/art/old.jpg"}]))
         (self.home / "state/heartbeat.json").write_text(json.dumps({"room": -61}))
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
-        self.server.stages, self.server.events_to_send = [], []
+        self.server.stages, self.server.events_to_send, self.server.began = [], [], time.monotonic() - 20
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
