@@ -35,6 +35,7 @@ from follow import Follow, plain  # noqa: E402
 STATE = Path(os.environ.get("FIDELITY_STATE", Path.home() / ".local/share/fidelity/state"))
 COVERS = Path(os.environ.get("FIDELITY_COVERS", Path.home() / "fidelity-covers"))
 VIDEOS = Path(os.environ.get("FIDELITY_VIDEOS", Path.home() / "fidelity-videos"))
+OBJECTS = Path(os.environ.get("FIDELITY_OBJECTS", Path.home() / "fidelity-objects"))
 SERVER = "http://127.0.0.1:" + os.environ.get("FIDELITY_PORT", "8080")
 TV = "fidelity-tv.service"
 VISUALS = (("living-build", "Your cover", "build"), ("liquid", "Liquid", "liquid"), ("projectm", "projectM", "milk"))  # what phones call it, its name, and what fidelity-native calls it
@@ -101,6 +102,16 @@ def video_of(song):
     for file in sorted(VIDEOS.rglob("*")):
         artist, dash, title = file.stem.partition(" - ")
         if dash and file.suffix.lower() in (".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi") and plain(title) == plain(song["title"]) and plain(artist) == plain(song["artist"]):
+            return file
+
+
+def object_of(record):
+    """What's on the cover as a real thing, for the grains to build: "Artist - Album.shape" in fidelity-objects, made by object.py."""
+    if not record or not record.get("album") or not OBJECTS.is_dir():
+        return None
+    for file in sorted(OBJECTS.glob("*.shape")):
+        artist, dash, album = file.stem.partition(" - ")
+        if dash and plain(album) == plain(record["album"]) and plain(artist) == plain(record.get("artist")):
             return file
 
 
@@ -261,6 +272,8 @@ class App:
             command += ["--cover", str(cover)]
             if deep := self.depth_of(cover):
                 command += ["--depth", str(deep)]
+            if thing := object_of(self.record):
+                command += ["--object", str(thing)]
         room = self.settings.get("room", load(STATE / "heartbeat.json", {}).get("room"))
         if isinstance(room, (int, float)):
             command += ["--room", str(room)]
@@ -378,8 +391,8 @@ class App:
 
     def wear(self, file):
         self.wearing = file
-        deep = self.depth_of(file)
-        self.order("cover", file, deep) if deep else self.order(f"cover {file or ''}")
+        deep, thing = self.depth_of(file), file and object_of(self.record)
+        self.order("cover", file, deep or "", thing or "") if deep or thing else self.order(f"cover {file or ''}")
         self.look_deeper()
 
     def look_deeper(self):

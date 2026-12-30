@@ -4,7 +4,7 @@
 //
 // It talks in lines of JSON on stdout: what it hears ("ear", ten times a second), keys, and how it's doing ("stat").
 // It takes orders on stdin, a line each:
-//   cover <file><tab><depth>   depth <file>   video <file><tab><seconds><tab><1 in the cover, 2 behind it>   at <seconds>
+//   cover <file><tab><depth><tab><object>   depth <file>   video <file><tab><seconds><tab><1 in the cover, 2 behind it>   at <seconds>
 //   preset <file>   visual <build|liquid|milk>   gentle <0|1>   height <lines>   clip <seconds>   mic   measure <name> <seconds>   quit
 // and those of overlay.h, whose parts have tabs between them.
 // Nothing it hears is written to disk. A clip goes to whoever started it, down the pipe, and only when asked for.
@@ -270,20 +270,22 @@ int main(int argc, char** argv) {
         std::mutex door;
         std::unique_ptr<Cover> arrived;
         std::thread reader;
+        std::string wearsThing;
         std::string wearing = "?"; // nothing yet, not even a blank one
-        auto read = [&](const std::string& path, const std::string& deep = "", bool quiet = false) {
+        auto read = [&](const std::string& path, const std::string& deep = "", bool quiet = false, const std::string& thing = "") {
             if (path == wearing && !quiet) return;
             wearing = path;
+            if (!quiet) wearsThing = thing;
             if (reader.joinable()) reader.join();
-            reader = std::thread([&, path, deep, quiet] {
-                auto c = path.empty() ? Cover::blank() : Cover::open(path, deep);
+            reader = std::thread([&, path, deep, quiet, thing] {
+                auto c = path.empty() ? Cover::blank() : Cover::open(path, deep, thing);
                 if (!c) { std::printf("{\"problem\":%s}\n", quote("Can't read the picture " + path).c_str()); std::fflush(stdout); return; }
                 std::lock_guard hold(door);
                 c->quiet = quiet && !(arrived && !arrived->quiet);
                 arrived = std::move(c);
             });
         };
-        read(o.count("cover") ? o["cover"] : "", o.count("depth") ? o["depth"] : "");
+        read(o.count("cover") ? o["cover"] : "", o.count("depth") ? o["depth"] : "", false, o.count("object") ? o["object"] : "");
         auto fetch = [&](const std::string& path) {
             const char* why = !milk.open(home) ? milk.trouble.c_str() : milk.preset(path) ? nullptr : "It can't play this preset";
             std::printf(why ? "{\"preset\":false,\"why\":%s}\n" : "{\"preset\":true}\n", why ? quote(why).c_str() : ""), std::fflush(stdout);
@@ -379,8 +381,8 @@ int main(int argc, char** argv) {
                 else if (what == "mic") mic.close(), mic.open(o.count("mic") ? o["mic"] : "");
                 else if (what == "visual") change(rest);
                 else if (what == "height") lines = std::atof(rest.c_str());
-                else if (what == "cover") { auto p = split(rest, '\t'); read(p[0], p.size() > 1 ? p[1] : ""); }
-                else if (what == "depth") read(wearing, rest, true);
+                else if (what == "cover") { auto p = split(rest, '\t'); read(p[0], p.size() > 1 ? p[1] : "", false, p.size() > 2 ? p[2] : ""); }
+                else if (what == "depth") read(wearing, rest, true, wearsThing);
                 else if (what == "video") {
                     auto p = split(rest, '\t');
                     if (p.size() == 3) video.open(p[0], std::atof(p[1].c_str()), std::atoi(p[2].c_str()));

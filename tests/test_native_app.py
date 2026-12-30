@@ -259,7 +259,16 @@ class Buttons(unittest.TestCase):
         kept.parent.mkdir(parents=True)
         kept.touch()
         self.app.wear(cover)
-        self.assertEqual(self.orders[-1], f"cover\t{cover}\t{kept}")
+        self.assertEqual(self.orders[-1], f"cover\t{cover}\t{kept}\t")
+        things = cover.parent / "things"
+        things.mkdir()
+        (things / "Pink Floyd - The Dark Side of the Moon.shape").touch()
+        with patch.object(native, "OBJECTS", things):
+            self.app.record = {"artist": "Pink Floyd", "album": "The Dark Side of the Moon (50th Anniversary) [Remastered]"}
+            self.app.wear(cover)
+            self.assertTrue(self.orders[-1].endswith("Moon.shape"))
+            self.app.record = {"artist": "Pink Floyd", "album": "Animals"}
+            self.assertIsNone(native.object_of(self.app.record))
         self.app.flip_depth(1)
         self.assertEqual(self.orders[-1], "depth ")
 

@@ -32,6 +32,9 @@ folder, `~/.local/share/fidelity-native`, and its settings are in `~/.local/shar
 - **Your own videos.** Put them in `~/fidelity-videos`, called `Artist - Title.mp4` (or mkv, webm, mov, m4v, avi). When that
   song is on, the video plays in the cover and its grains, or behind them, without its sound and in time with the record.
   *Video timing* in the menu moves it, and is remembered for each song. Needs `sudo apt install ffmpeg`.
+- **Objects.** What's on a cover can become a real thing: the grains leave the cover, build it, turn with it, and go back.
+  Make a 3D model of it (Tripo makes one from the picture), run [`object.py`](object.py) on it, and put the result in
+  `~/fidelity-objects` on the Pi, called `Artist - Album.shape`. Its back is a guess, so it never stands in for the cover.
 - **projectM** plays the four presets here, your own in `~/.local/share/fidelity/state/projectm/`, and a whole collection from
   `~/.local/share/fidelity/state/projectm.zip`. A new one comes on every minute. Ones that don't work are skipped from then on.
 

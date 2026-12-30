@@ -12,7 +12,7 @@
 
 class Build {
     static constexpr double WIND = 36 * BEAT, BLOWN = 40 * BEAT, CYCLE = 62 * BEAT; // built, whole until WIND, and then a shape
-    enum Shape { AWAY, TORNADO, PLANET, OCEAN, DEEP, SHAPES };
+    enum Shape { AWAY, TORNADO, PLANET, OCEAN, DEEP, OBJECT };
     static constexpr int NET = 96; // corners across the cover once it's whole
     static constexpr float FLOOR = -19.2f, FOV = 46;
 
@@ -29,7 +29,7 @@ vec3 home(vec2 uv,float relief,out float w){vec2 p=(uv-.5)*36.;float r=length(p)
 )";
     // Where every grain is next. Worked out once a picture, and kept on the graphics chip.
     static constexpr const char* MOVE = R"(
-layout(location=0)in vec2 uv;layout(location=2)in vec4 d;layout(location=3)in vec4 land;layout(location=4)in vec4 st;layout(location=5)in vec4 was;layout(location=6)in vec4 ran;
+layout(location=0)in vec2 uv;layout(location=2)in vec4 d;layout(location=3)in vec4 land;layout(location=4)in vec4 st;layout(location=5)in vec4 was;layout(location=6)in vec4 ran;layout(location=7)in vec4 thing;
 uniform float dt,kick,push,snap,hiss,tune,pitch,grow,fresh;uniform vec4 way;uniform int shape;out vec4 is;out vec4 runs;
 vec3 flow(vec3 p,float t){return vec3(sin(p.y*.17+t)+cos(p.z*.13-t*.7),sin(p.z*.15-t*.8)+cos(p.x*.12+t),sin(p.x*.16+t*.6)+cos(p.y*.14-t));}
 vec3 shapeOf(vec2 uv,vec2 p,float deep){
@@ -41,6 +41,8 @@ vec3 shapeOf(vec2 uv,vec2 p,float deep){
   return vec3(sin(a)*cos(h),sin(h),cos(a)*cos(h))*r;}
  if(shape==3){vec2 q=vec2((uv.x-.5)*84.,18.-uv.y*66.);r=length(q-vec2(0.,-12.))/42.;
   return vec3(q.x,-9.+(1.6+2.6*bass)*sin(q.x*.11+T*1.3)*cos(q.y*.13-T)+1.2*sin(q.x*.23-T*1.7+q.y*.1)+6.*wave(r)*(1.-.4*r)+3.*(deep-.4),q.y);}
+ if(shape==5){a=.55*sin(T*.37)+max(0.,age-41.*BEAT)*.5*smoothstep(41.*BEAT,46.*BEAT,age);vec3 q=thing.xyz*(25.+1.6*bass+wave(length(thing.xyz)*1.1)*1.6);
+  float c=cos(a),s=sin(a);return vec3(q.x*c+q.z*s,q.y-.6,q.z*c-q.x*s);} // the thing on the cover, all the way round
  h=(deep-.45)*27.;return vec3(p*(1.-h/74.),h);} // the photo itself, with its far things far
 void main(){
  gl_Position=vec4(9.,9.,9.,1.);gl_PointSize=1.;
@@ -63,11 +65,11 @@ void main(){
   else{float f=smoothstep(0.,1.,out_/2.6);q=mix(at,shapeOf(uv,p,st.r*1.2),f)+vec3(0.,0.,9.*sin(f*3.14)*(d.z-.3));}}
  vec3 x=was.xyz,v=ran.xyz,off=x-q;float far=length(off),knocked=sits*smoothstep(.1,1.2,far);
  // The pull home: firm where it has to land on time, soft where it's free, and softest for one that was knocked off.
- float firm=out_>0.&&(shape==2||shape==4)?1.:0.,pull=mix(mix(95.,mix(13.,34.,firm),loose),5.,knocked),drag=2.*sqrt(pull)*mix(.95,.6,max(loose,knocked));
+ float firm=out_>0.&&(shape==2||shape==4)?1.:out_>0.&&shape==5?1.6:0.,pull=mix(mix(95.,mix(13.,34.,firm),loose),5.,knocked),drag=2.*sqrt(pull)*mix(.95,.6,max(loose,knocked));
  vec3 force=-off*pull-v*drag;
  float free=max(loose,knocked);
- force+=flow(x*(1.+.2*bass)+d.xyz*3.,T*.7)*free*(4.+30.*tune)*(1.-.45*firm);                     // the melody stirs,
- force+=vec3(-x.z,(pitch-.4)*14.,x.x)*free*tune*(1.-.7*firm)*vec3(.5,1.,.5);                     // and carries them round, higher as it goes higher
+ force+=flow(x*(1.+.2*bass)+d.xyz*3.,T*.7)*free*(4.+30.*tune)*max(.12,1.-.45*firm*firm);        // the melody stirs,
+ force+=vec3(-x.z,(pitch-.4)*14.,x.x)*free*tune*max(0.,1.-.7*firm)*vec3(.5,1.,.5);                     // and carries them round, higher as it goes higher
  v+=force*dt;
  // The drums: a kick throws them out from the middle, a snare shakes them sideways.
  float ring=exp(-pow((R0-.42*d.w)/.35,2.)),luck=step(mix(.35,.0,loose),fract(d.x*7.3+d.y*3.1+T*.37));
@@ -77,15 +79,16 @@ void main(){
  x+=v*dt;
  float still=sits*(1.-smoothstep(.25,1.3,length(x-q)));                              // sat, and behind the sharp cover: not needed
  float land_=exp(-pow((age-t1)/.13,2.))*step(.01,k);
- float full=mix((.10+.13*pow(d.y,6.))*min(grow,1.35),36./SEATS*1.95*grow,max(e*(1.-loose),(shape>0?.62:.0)*smoothstep(0.,2.,out_)));
+ float full=mix((.10+.13*pow(d.y,6.))*min(grow,1.35),36./SEATS*1.95*grow,max(e*(1.-loose),(shape==5?.86:shape>0?.62:.0)*smoothstep(0.,2.,out_)));
  float want=full*(1.+land_*.9)*(1.+.7*hiss*free*step(.7,d.y))*(1.-still)*here*thin;
  float size=want>was.w||land_>.1?mix(was.w,want,1.-exp(-dt*(land_>.1?40.:5.))):mix(was.w,want,1.-exp(-dt*9.));
  if(fresh>.5||(still>=1.&&size<.004)){x=q;v=vec3(0.);size=fresh>.5?0.:size;}
  is=vec4(x,size);runs=vec4(v,0.);
 })";
     static constexpr const char* GRAIN = R"(#version 300 es
-precision highp float;layout(location=0)in vec2 uv;layout(location=1)in vec4 ink;layout(location=5)in vec4 was;uniform mat4 view;uniform mediump sampler2D film;uniform float shows;uniform float px,glow,ground,flip;flat out mediump vec3 c;
+precision highp float;layout(location=0)in vec2 uv;layout(location=1)in vec4 ink;layout(location=5)in vec4 was;uniform mat4 view;layout(location=7)in vec4 hue;uniform mediump sampler2D film;uniform float shows,turned;uniform float px,glow,ground,flip;flat out mediump vec3 c;
 void main(){gl_Position=vec4(9.,9.,9.,1.);gl_PointSize=1.;c=ink.rgb;vec3 q=was.xyz;if(was.w<.01||q.y<ground)return;
+ if(turned>0.)c=mix(c,hue.rgb,turned);
  if(shows>0.)c=mix(c,textureLod(film,vec2(.5+(uv.x-.5)*.5625,uv.y),0.).rgb,shows);
  if(flip>.5){float h=q.y-ground;q.y=ground-h;c*=.30*exp(-h*.07);}
  vec4 v=view*vec4(q,1.);if(v.w<1.)return;float s=was.w*px/v.w;if(glow>0.){c*=min(1.,was.w*8.);s=max(3.,glow*px/v.w);}if(s<.35)return;gl_PointSize=max(1.,s);gl_Position=v;
@@ -126,6 +129,8 @@ precision highp float;in vec2 v;uniform mediump sampler2D room,grit,film;uniform
 void main(){vec3 c=texture(room,v).rgb;if(shows>0.){vec2 q=v-.5;c=mix(c,texture(film,v).rgb*.45*(1.-dot(q,q)*1.1),shows);}o=vec4(c+(texelFetch(grit,ivec2(gl_FragCoord.xy+shift)&127,0).r-.5)/255.,1.);})";
 
     Program move, grain, haze, loose, whole, room, wall;
+    GLuint things = 0;
+    bool has = false; // is there an object for this cover?
     GLuint seats = 0, net = 0, netAt = 0, netPlaces = 0, netRelief = 0, corners = 0, history = 0;
     GLuint places[2] = {}, moveAt[2] = {}, drawAt[2] = {}; // where the grains are, and where they were
     int here = 0;
@@ -143,6 +148,10 @@ void main(){vec3 c=texture(room,v).rgb;if(shows>0.){vec2 q=v-.5;c=mix(c,texture(
         now = std::move(next);
         glBindBuffer(GL_ARRAY_BUFFER, seats);
         glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(now->grains.size() * sizeof(Cover::Grain)), now->grains.data(), GL_STATIC_DRAW);
+        has = !now->object.empty();
+        glBindBuffer(GL_ARRAY_BUFFER, things);
+        if (has) glBufferSubData(GL_ARRAY_BUFFER, 0, GLsizeiptr(now->object.size() * sizeof(Cover::Place)), now->object.data());
+        now->object = {};
         for (GLuint* t : {&cover, &landing, &dust, &spill}) if (*t) glDeleteTextures(1, t);
         constexpr int n = Cover::SEATS, r = Cover::SMALL;
         cover = texture(GL_RGBA8, now->size, now->size, GL_RGBA, GL_UNSIGNED_BYTE, now->pixels.data(), false, true);
@@ -181,6 +190,9 @@ public:
         small.size(240, 135, GL_RGB10_A2, GL_UNSIGNED_INT_2_10_10_10_REV, false);
 
         glGenBuffers(1, &seats);
+        glGenBuffers(1, &things);
+        glBindBuffer(GL_ARRAY_BUFFER, things);
+        glBufferData(GL_ARRAY_BUFFER, MOST * GLsizeiptr(sizeof(Cover::Place)), nullptr, GL_STATIC_DRAW);
         glGenBuffers(2, places);
         glGenVertexArrays(2, moveAt);
         glGenVertexArrays(2, drawAt);
@@ -198,6 +210,10 @@ public:
                     else glVertexAttribPointer(0, 2, GL_UNSIGNED_SHORT, GL_TRUE, step, nullptr);
                     glEnableVertexAttribArray(GLuint(i));
                 }
+                glBindBuffer(GL_ARRAY_BUFFER, things);
+                if (moves) glVertexAttribPointer(7, 4, GL_SHORT, GL_TRUE, sizeof(Cover::Place), nullptr);
+                else glVertexAttribPointer(7, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Cover::Place), reinterpret_cast<void*>(8));
+                glEnableVertexAttribArray(7);
                 glBindBuffer(GL_ARRAY_BUFFER, places[side]);
                 glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, 32, nullptr);
                 glEnableVertexAttribArray(5);
@@ -296,6 +312,8 @@ public:
             glUniformMatrix4fv(p["view"], 1, GL_FALSE, view);
             p.set("ground", shaped && shape == OCEAN ? -100.0 : double(FLOOR)), p.set("flip", flip ? 1.0 : 0.0);
             look(7, film), p.set("film", 7), p.set("shows", video && video->where == 1 ? shows : 0.0);
+            // On the object they have its colours, which are the cover's too. They get their own back before the cover does.
+            p.set("turned", shaped && shape == OBJECT ? smooth((age - WIND - 0.6) / 2) * (1 - smooth((age - CYCLE + 1.8) / 1.6)) : 0.0);
             p.set("glow", glow), p.set("much", 0.055), p.set("px", px * (glow ? small.h : to.h));
             glBindVertexArray(drawAt[here]);
             glDrawArrays(GL_POINTS, 0, n);
@@ -373,7 +391,8 @@ private:
     static double beatsOf(double t) { return t / BEAT; }
     void choose() { // what it turns into after the cover: each in turn, and the wind now and then, or for a new cover
         static constexpr int turns[] = {TORNADO, DEEP, PLANET, AWAY, OCEAN, DEEP};
-        shape = only >= 0 ? only : next && !next->quiet ? int(AWAY) : turns[turn++ % 6];
+        static constexpr int often[] = {OBJECT, DEEP, OBJECT, TORNADO, OBJECT, AWAY};
+        shape = only >= 0 ? only : next && !next->quiet ? int(AWAY) : has ? often[turn++ % 6] : turns[turn++ % 6];
     }
     static void camera(float* out, double yaw, double e, double d, double aim, double wide) {
         double z[3] = {std::sin(yaw) * std::cos(e), std::sin(e), std::cos(yaw) * std::cos(e)}; // from the cover to the eye

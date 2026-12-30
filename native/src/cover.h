@@ -25,9 +25,11 @@ struct Cover {
     bool real = true;                        // false when there is no cover yet
 
     bool quiet = false; // the same cover again, only with its depth: nothing to announce
+    struct Place { int16_t at[4]; uint8_t ink[4]; };
+    std::vector<Place> object; // what is on it as a real thing, from native/object.py: a place for each grain, or nothing
     std::vector<float> depth; // SMALL x SMALL, bottom row first, if app.py has worked it out
 
-    static std::unique_ptr<Cover> open(const std::string& path, const std::string& deep = "") {
+    static std::unique_ptr<Cover> open(const std::string& path, const std::string& deep = "", const std::string& thing = "") {
         int w, h, n;
         uint8_t* raw = stbi_load(path.c_str(), &w, &h, &n, 4);
         if (!raw) return nullptr;
@@ -41,7 +43,31 @@ struct Cover {
         }
         auto c = make(raw, w, h, std::move(far));
         stbi_image_free(raw);
+        c->build(thing);
         return c;
+    }
+    // Gives every grain a place on the object: the high ones high, and the left ones left, so that they go there together.
+    void build(const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        char mark[4];
+        if (path.empty() || !in.read(mark, 4) || std::string(mark, 4) != "FSHP") return;
+        std::vector<Place> places(1 << 17);
+        if (!in.read(reinterpret_cast<char*>(places.data()), std::streamsize(places.size() * sizeof(Place)))) return;
+        const size_t n = grains.size();
+        while (places.size() < n) places.push_back(places[places.size() - (1 << 17)]);
+        places.resize(n);
+        std::vector<uint32_t> a(n), b(n);
+        std::iota(a.begin(), a.end(), 0u), std::iota(b.begin(), b.end(), 0u);
+        // Rows of equal numbers first, then along each row.
+        auto line = [&](std::vector<uint32_t>& v, auto high, auto along) {
+            constexpr size_t ROWS = 64;
+            std::sort(v.begin(), v.end(), [&](uint32_t i, uint32_t j) { return high(i) < high(j); });
+            for (size_t r = 0; r < ROWS; r++) std::sort(v.begin() + long(n * r / ROWS), v.begin() + long(n * (r + 1) / ROWS), [&](uint32_t i, uint32_t j) { return along(i) < along(j); });
+        };
+        line(a, [&](uint32_t i) { return grains[i].v; }, [&](uint32_t i) { return grains[i].u; });
+        line(b, [&](uint32_t i) { return places[i].at[1]; }, [&](uint32_t i) { return places[i].at[0]; });
+        object.resize(n);
+        for (size_t i = 0; i < n; i++) object[a[i]] = places[b[i]];
     }
     // Until there is a real one: only a soft shape in our own colours. Never a made-up cover.
     static std::unique_ptr<Cover> blank() {
