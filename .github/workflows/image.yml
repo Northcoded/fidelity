@@ -14,6 +14,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Test
+        run: ./dev check
       - name: Build
         run: docker build --build-arg VERSION=${{ github.sha }} -t ghcr.io/northcoded/fidelity:latest .
       - name: Try it

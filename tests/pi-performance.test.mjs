@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {quality,profile} from "../app/js/performance.js";
+import {quality,profile,STRONG} from "../app/js/performance.js";
 import {structure} from "../app/js/structure.js";
 import {director} from "../app/js/director.js";
 import feedback from "../app/js/scenes/feedback.js";
@@ -15,6 +15,21 @@ test("quality probes require sustained music and back off after a miss",()=>{
   assert.equal(Math.max(...run(70,52000)),540);
   assert.equal(run(20,142000).at(-1),720);
   assert.equal(next("ink",720,720,30,163000,true),720);
+});
+
+test("a computer gets its lines back after a slow moment, and waits longer each time that fails",()=>{
+  const next=quality(STRONG);
+  let now=0;
+  const run=(seconds,height,fps)=>{for(let i=0;i<seconds;i++){now+=1000;const h=next("living",height,2160,fps,now,true);if(h!==height)return [h,i];}return [height,seconds];};
+  run(6,1080,30);
+  let [height,waited]=run(400,1080,60);
+  assert.equal(height,1440);
+  assert.ok(waited>=119&&waited<160,"waited "+waited);
+  run(6,1440,30);
+  [height,waited]=run(900,1080,60);
+  assert.equal(height,1440);
+  assert.ok(waited>=239,"waited "+waited);
+  assert.equal(run(30,1800,60)[0],2160);
 });
 
 test("frame profile retains recent stalls separately from event delay",()=>{
