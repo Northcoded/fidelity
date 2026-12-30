@@ -10,6 +10,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -95,6 +96,7 @@ class OnTheTV(unittest.TestCase):
             (self.art / name).write_bytes(b"jpg")
         (self.home / "state/library/albums.json").write_text(json.dumps([{"cover": None}, {"cover": "/art/../../../tv"}, {"cover": "/art/old.jpg"}]))
         (self.home / "state/heartbeat.json").write_text(json.dumps({"room": -61}))
+        (self.home / "state/native.json").write_text(json.dumps({"depth": False}))  # it would fetch 140 MB
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
         self.server.stages, self.server.events_to_send, self.server.began = [], [], time.monotonic() - 20
         self.server.daemon_threads = True
@@ -116,7 +118,7 @@ class OnTheTV(unittest.TestCase):
         self.assertIn(f"cover {self.art / 'new.jpg'}", orders)
         self.assertIn("card\t1\tCowboy Nudes\tGeese\t3D Country, 2023, Side A?", orders)
         self.assertIn("sing\tLa la\tLater", orders)
-        self.assertIn("visual liquid", orders)
+        self.assertIn("visual\tliquid", orders)
         self.assertIn("details\tMusic", orders)
         stage = self.server.stages[-1]
         self.assertEqual((stage["visual"], stage["record"]["title"], stage["named"]), ("liquid", "Cowboy Nudes", True))
@@ -212,6 +214,54 @@ class Buttons(unittest.TestCase):
         card = next(o for o in self.orders if o.startswith("card"))
         self.assertNotIn("\n", card)
         self.assertEqual(card.count("\t"), 4)
+
+    def test_your_own_video(self):
+        videos = Path(self.app.settings.path).parent / "videos/live"
+        videos.mkdir(parents=True)
+        (videos / "Geese - Cowboy Nudes (Official Video).mp4").touch()
+        (videos / "notes.txt").touch()
+        song = {"artist": "Geese", "title": "Cowboy Nudes"}
+        with patch.object(native, "VIDEOS", videos.parent), patch.object(native.shutil, "which", return_value="ffmpeg"):
+            self.assertIsNone(native.video_of({"artist": "Geese", "title": "2122"}))
+            self.app.video = native.video_of(song)
+            self.app.follow = SimpleNamespace(song=song, album=None, position=lambda: 40.0)
+            self.app.ear.music = True
+            self.app.play_video()
+            self.assertEqual(self.orders[-1], f"video\t{self.app.video}\t40.000\t1")
+            self.app.move_video(2)
+            self.app.play_video()
+            self.assertEqual(self.orders[-1], "at 40.500")
+            self.app.choose(native.VISUALS[1])
+            self.app.play_video()
+            self.assertEqual(self.orders[-1], "video ")
+
+    def test_presets_that_do_not_play_are_left_out(self):
+        self.app.work = lambda job, then=None: then(job())
+        with patch.object(native, "ask", return_value={"groups": []}):
+            self.app.choose(native.VISUALS[2])
+            self.assertTrue(self.orders[-2].startswith("preset "), self.orders)
+            self.assertNotIn("visual\tmilk", self.orders)
+            first = self.app.preset
+            self.app.handle("native", {"preset": False, "why": "It can't play this preset"})
+            self.assertNotEqual(self.app.preset, first)
+            self.assertIn(first, self.app.settings.get("bad presets"))
+            self.app.handle("native", {"preset": True})
+            self.assertIn("visual\tmilk", [o.replace(" ", "\t") for o in self.orders])
+            self.app.handle("native", {"preset": False, "why": "projectM isn't here"})
+            self.assertEqual(self.app.visual[2], "build")
+
+    def test_depth(self):
+        cover = Path(self.app.settings.path).parent / "a.jpg"
+        cover.write_bytes(b"jpg")
+        self.app.wear(cover)
+        self.assertEqual(self.orders[-1], f"cover {cover}")
+        kept = native.depth.kept(native.STATE / "native-depth", cover)
+        kept.parent.mkdir(parents=True)
+        kept.touch()
+        self.app.wear(cover)
+        self.assertEqual(self.orders[-1], f"cover\t{cover}\t{kept}")
+        self.app.flip_depth(1)
+        self.assertEqual(self.orders[-1], "depth ")
 
     def test_speed_report(self):
         self.app.ear.music = True

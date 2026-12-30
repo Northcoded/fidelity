@@ -13,7 +13,9 @@ import base64
 import json
 import os
 import queue
+import random
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -26,15 +28,17 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import depth  # noqa: E402
 import qr  # noqa: E402
-from follow import Follow  # noqa: E402
+from follow import Follow, plain  # noqa: E402
 
 STATE = Path(os.environ.get("FIDELITY_STATE", Path.home() / ".local/share/fidelity/state"))
 COVERS = Path(os.environ.get("FIDELITY_COVERS", Path.home() / "fidelity-covers"))
+VIDEOS = Path(os.environ.get("FIDELITY_VIDEOS", Path.home() / "fidelity-videos"))
 SERVER = "http://127.0.0.1:" + os.environ.get("FIDELITY_PORT", "8080")
 TV = "fidelity-tv.service"
-VISUALS = (("living-build", "Your cover", "build"), ("liquid", "Liquid", "liquid"))  # what phones call it, its name, and what fidelity-native calls it
-CHOICES = {"Motion": ("Full", "Gentle"), "Now playing": ("Automatic", "Periodic", "Always", "Minimal"), "Idle": ("Clock", "Black", "Visual")}
+VISUALS = (("living-build", "Your cover", "build"), ("liquid", "Liquid", "liquid"), ("projectm", "projectM", "milk"))  # what phones call it, its name, and what fidelity-native calls it
+CHOICES = {"Motion": ("Full", "Gentle"), "Now playing": ("Automatic", "Periodic", "Always", "Minimal"), "Idle": ("Clock", "Black", "Visual"), "Videos": ("In the cover", "Behind the cover", "Off")}
 SECTIONS = ("Visuals", "Now playing", "Listening", "System")
 SIDES = "ABCDEFGH"
 KEYS = ("up", "down", "left", "right", "ok", "back", "menu", "info", "lyrics")
@@ -88,6 +92,16 @@ def last_cover():
         if file := picture(album.get("cover")):
             return file
     return next((f for f in sorted(COVERS.glob("*")) if f.suffix.lower() in (".jpg", ".jpeg", ".png")), None) if COVERS.is_dir() else None
+
+
+def video_of(song):
+    """Your own video of a song: a file called "Artist - Title" in the folder fidelity-videos, or in a folder in it."""
+    if not song or not VIDEOS.is_dir():
+        return None
+    for file in sorted(VIDEOS.rglob("*")):
+        artist, dash, title = file.stem.partition(" - ")
+        if dash and file.suffix.lower() in (".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi") and plain(title) == plain(song["title"]) and plain(artist) == plain(song["artist"]):
+            return file
 
 
 def desktop():
@@ -215,6 +229,9 @@ class App:
         self.told, self.told_at, self.beat_at = "", 0, 0
         self.stage_busy = False
         self.speeds, self.speed_at = {}, time.monotonic()
+        self.wearing, self.depth_busy, self.depth_problem = None, threading.Lock(), ""
+        self.video, self.playing, self.video_at = None, None, 0
+        self.preset, self.preset_at, self.been, self.presets, self.misses = None, 0, [], None, 0
 
     # ---------- the drawing program
 
@@ -237,16 +254,24 @@ class App:
 
     def start(self):
         self.sent = {}
-        command = [str(self.program), "--visual", self.visual[2]]
+        milk = self.visual[2] == "milk"
+        command = [str(self.program), "--visual", "build" if milk else self.visual[2]]  # projectM comes on with its first preset
         cover = self.record and picture(self.record.get("cover")) or last_cover()
         if cover:
             command += ["--cover", str(cover)]
+            if deep := self.depth_of(cover):
+                command += ["--depth", str(deep)]
         room = self.settings.get("room", load(STATE / "heartbeat.json", {}).get("room"))
         if isinstance(room, (int, float)):
             command += ["--room", str(room)]
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=self.env)
         threading.Thread(target=self.hear, args=(self.process,), daemon=True).start()
         self.order(f"gentle {int(self.choice('Motion') == 'Gentle')}")
+        self.playing = self.preset = None
+        if milk:
+            self.change_preset()
+        self.wearing = cover
+        self.look_deeper()
 
     def hear(self, process):
         for line in process.stdout:
@@ -266,6 +291,8 @@ class App:
         if process is not self.process or self.quit:
             return
         now = time.monotonic()
+        if self.preset and now - self.preset_at < 20:  # it was probably this preset
+            self.settings.set("bad presets", [*self.settings.get("bad presets", []), self.preset][-200:])
         self.crashes = [t for t in self.crashes if now - t < 600] + [now]
         if len(self.crashes) > 3:
             say("The drawing program keeps stopping.")
@@ -317,7 +344,7 @@ class App:
     def on_album(self, album, song):
         self.record = {**album, "track": song["title"]}
         file = picture(album.get("cover"))
-        self.order(f"cover {file or ''}")
+        self.wear(file)
         self.begin_song()
 
     def on_track(self, song):
@@ -329,7 +356,7 @@ class App:
         self.song_at, self.recalled = time.monotonic(), -1e9
         f = self.follow
         self.sides.track(f.album, f.index, f.position(), time.monotonic())
-        self.lines = []
+        self.lines, self.video = [], video_of(f.song)
         album, song = f.album, f.song
 
         def sing(answer):
@@ -342,6 +369,136 @@ class App:
     @staticmethod
     def fetch_lyrics(album, song):
         return ask("/api/lyrics?" + urllib.parse.urlencode({"artist": song["artist"], "title": song["title"], "album": album["album"], "seconds": song.get("seconds") or 0}), seconds=40)
+
+    # ---------- how deep the cover is
+
+    def depth_of(self, cover):
+        file = cover and self.settings.get("depth", True) and depth.kept(STATE / "native-depth", cover)
+        return file if file and file.exists() else None
+
+    def wear(self, file):
+        self.wearing = file
+        deep = self.depth_of(file)
+        self.order("cover", file, deep) if deep else self.order(f"cover {file or ''}")
+        self.look_deeper()
+
+    def look_deeper(self):
+        """Works it out in the background, once for each cover. The first time, it fetches what it needs for that."""
+        cover, home = self.wearing, STATE / "native-depth"
+        if not cover or not self.settings.get("depth", True) or self.depth_of(cover) or self.depth_problem:
+            return
+
+        def run(python, *what):
+            done = subprocess.run([str(python), str(HERE / "depth.py"), *map(str, what)], text=True, capture_output=True, timeout=1800)
+            if done.returncode:
+                raise OSError((done.stderr.strip().splitlines() or ["it stopped"])[-1][:120])
+            return done.stdout.strip()
+
+        def job():
+            with self.depth_busy:
+                if cover != self.wearing:
+                    return None  # the record was changed while this waited
+                if not (home / "ready").exists():
+                    self.inbox.put(("tip", "Getting real depth ready for your covers. It’s 140 MB, only this once."))
+                    run(sys.executable, "ready", home)
+                    (home / "ready").touch()
+                return run(home / "env/bin/python", "read", home, cover)
+
+        def then(answer):
+            if isinstance(answer, Exception):
+                self.depth_problem = str(answer)
+                say(f"Depth: {answer}")
+                self.tip("Couldn’t get real depth ready. Covers use their light and dark instead.", 6)
+            elif answer and cover == self.wearing and self.settings.get("depth", True):
+                self.order(f"depth {answer}")
+        self.work(job, then)
+
+    def flip_depth(self, by):
+        self.settings.set("depth", not self.settings.get("depth", True))
+        self.depth_problem = ""
+        self.order(f"depth {self.depth_of(self.wearing) or ''}")
+        self.look_deeper()
+
+    # ---------- your own videos
+
+    def video_key(self):
+        song = self.follow.song
+        return plain(song["artist"]) + " - " + plain(song["title"])
+
+    def move_video(self, by):
+        times = self.settings.get("video timing", {})
+        self.settings.set("video timing", {**times, self.video_key(): round(times.get(self.video_key(), 0) + by * 0.25, 2)})
+        self.video_at = 0
+
+    def play_video(self):
+        f, now, place = self.follow, time.monotonic(), CHOICES["Videos"].index(self.choice("Videos")) + 1
+        at = f.position() if f and f.song else None
+        on = self.video and self.ear.music and at is not None and place < 3 and self.visual[2] == "build"
+        if on and not shutil.which("ffmpeg"):
+            self.video = None
+            return self.tip("Your videos need ffmpeg:  sudo apt install ffmpeg", 10)
+        if on:
+            at += self.settings.get("video timing", {}).get(self.video_key(), 0)
+        wanted = (self.video, place) if on else None
+        if wanted != self.playing:
+            self.playing, self.video_at = wanted, now
+            self.order("video", self.video, f"{at:.3f}", place) if on else self.order("video ")
+        elif on and now - self.video_at > 2:
+            self.video_at = now
+            self.order(f"at {at:.3f}")
+
+    # ---------- projectM's presets
+
+    def change_preset(self, by=1):
+        """The next one, or the one before. The ones here, yours in state/projectm, and those in state/projectm.zip."""
+        before = self.been[-2] if by < 0 and len(self.been) > 1 else None
+        self.preset_at = time.monotonic()
+
+        def job():
+            if self.presets is None:
+                own = [*(HERE / "presets").glob("*.milk"), *(STATE / "projectm").glob("*.milk")]
+                pack = 0
+                try:
+                    pack = sum(n for _, n in ask("/api/projectm/pack").get("groups", []))
+                except (OSError, ValueError, AttributeError):
+                    pass
+                self.presets = [*map(str, sorted(own)), *range(pack)]
+            bad = self.settings.get("bad presets", [])
+            left = [p for p in self.presets if p not in bad and p not in self.been[-min(50, len(self.presets) // 2):]]
+            which = before if before is not None else random.choice(left or self.presets)
+            if isinstance(which, str):
+                return which, Path(which).stem, which
+            name, text = ask(f"/api/projectm/pack/{which}")
+            file = STATE / "native-preset.milk"
+            file.write_text(text, "utf-8")
+            return which, name, str(file)
+
+        def then(answer):
+            if isinstance(answer, Exception):
+                return say(f"Preset: {answer}")
+            if self.visual[2] != "milk":
+                return
+            self.preset, self.preset_name, file = answer
+            self.preset_at = time.monotonic()
+            self.been = self.been[:-2] if before is not None else self.been
+            self.been = [*self.been, self.preset][-200:]
+            self.order(f"preset {file}")
+        self.work(job, then)
+
+    def preset_loaded(self, said):
+        if self.visual[2] != "milk":
+            return
+        if said["preset"]:
+            self.misses = 0
+            return self.show("visual", "milk")
+        say(f"Preset {self.preset_name}: {said['why']}")
+        self.misses += 1
+        self.settings.set("bad presets", [*self.settings.get("bad presets", []), self.preset][-200:])
+        if "preset" in said["why"] and self.misses < 8:
+            return self.change_preset()
+        self.misses = 0
+        self.choose(VISUALS[0])
+        self.tip(f"projectM isn’t working here: {said['why']}", 6)
 
     def change_album(self, by, pick=None):
         f = self.follow
@@ -395,7 +552,11 @@ class App:
 
     def choose(self, which):
         self.settings.set("visual", which[0])
-        self.order(f"visual {which[2]}")
+        if which[2] == "milk":
+            self.change_preset()  # it comes on with it
+        else:
+            self.preset = None
+            self.show("visual", which[2])
         self.tip(which[1], 1.8)
 
     def rows(self):
@@ -415,7 +576,11 @@ class App:
         at, side = VISUALS.index(self.visual), self.sides.read()
         rows = [
             ("Visuals", "Visual", self.visual[1], None, lambda by: self.choose(VISUALS[(at + by) % len(VISUALS)])),
+            *([("Visuals", "Preset", self.preset_name if self.preset is not None else "Loading", None, self.change_preset)] if self.visual[2] == "milk" else []),
             ("Visuals", "Motion", self.choice("Motion"), None, step("Motion")),
+            ("Visuals", "Real depth", None, self.settings.get("depth", True), self.flip_depth),
+            ("Visuals", "Your videos", self.choice("Videos"), None, step("Videos")),
+            *([("Visuals", "Video timing", f"{self.settings.get('video timing', {}).get(self.video_key(), 0):+.2f} s", None, self.move_video)] if self.video and self.follow and self.follow.song else []),
             ("Now playing", "Now playing", self.choice("Now playing"), None, step("Now playing")),
             ("Now playing", "Lyrics", None, self.settings.get("lyrics", True), flip("lyrics", True)),
         ]
@@ -676,6 +841,8 @@ class App:
                 self.phone(json.loads(rest[0]))
             except (ValueError, AttributeError):
                 pass
+        elif kind == "tip":
+            self.tip(rest[0], 8)
         elif kind == "names":
             self.work(lambda: ask("/api/names"), self.names)
         elif kind == "native":
@@ -690,6 +857,8 @@ class App:
                 self.press(said["key"])
             elif "accent" in said:
                 self.look = said
+            elif "preset" in said:
+                self.preset_loaded(said)
             elif "ready" in said:
                 self.mic = said["mic"]
                 say(f"On the TV: {said['chip']}, {said['hz']} Hz. Microphone: {said['mic']}.")
@@ -711,7 +880,7 @@ class App:
                 f = self.follow
                 at, length = (f.position(), (f.song or {}).get("seconds")) if f else (None, None)
                 self.sides.stop(length - at if length and at is not None else None, now)
-                self.quiet_since, self.lines = now, []
+                self.quiet_since, self.lines, self.video = now, [], None
                 self.settings.set("room", round(ear.floor, 1))
                 if self.asking:
                     self.asking = False
@@ -720,6 +889,10 @@ class App:
             self.follow.tick()
             if self.settings.get("history", False):
                 self.plays.tick(now, self.follow.verified, self.follow.album, ear.music and ear.db >= ear.floor + 6)
+
+        self.play_video()
+        if self.visual[2] == "milk" and self.ear.music and now - self.preset_at > 60 and not self.menu:
+            self.change_preset()
 
     def run(self):
         self.start()

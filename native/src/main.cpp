@@ -4,7 +4,8 @@
 //
 // It talks in lines of JSON on stdout: what it hears ("ear", ten times a second), keys, and how it's doing ("stat").
 // It takes orders on stdin, a line each:
-//   cover <file>   visual <build|liquid>   gentle <0|1>   height <lines>   clip <seconds>   mic   measure <name> <seconds>   quit
+//   cover <file><tab><depth>   depth <file>   video <file><tab><seconds><tab><1 in the cover, 2 behind it>   at <seconds>
+//   preset <file>   visual <build|liquid|milk>   gentle <0|1>   height <lines>   clip <seconds>   mic   measure <name> <seconds>   quit
 // and those of overlay.h, whose parts have tabs between them.
 // Nothing it hears is written to disk. A clip goes to whoever started it, down the pipe, and only when asked for.
 //
@@ -16,6 +17,7 @@
 #define STBI_FAILURE_USERMSG
 #include "build.h"
 #include "liquid.h"
+#include "milk.h"
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "overlay.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -68,12 +70,14 @@ class Microphone {
     static constexpr int RATE = 48000, KEEP = RATE * 12;
     SDL_AudioDeviceID id = 0;
     std::mutex lock;
+    Parts parts{RATE}; // worked out as the sound comes in, on the sound's own thread and so another core than the picture
     std::vector<float> fresh, kept = std::vector<float>(KEEP); // the last twelve seconds, in memory only
     size_t written = 0;
     static void heard(void* me, Uint8* data, int bytes) {
         auto& m = *static_cast<Microphone*>(me);
         auto* f = reinterpret_cast<const float*>(data);
         std::lock_guard hold(m.lock);
+        m.parts.push(f, size_t(bytes) / 4);
         m.last = seconds();
         for (int i = 0; i < bytes / 4; i++) m.fresh.push_back(f[i]), m.kept[m.written++ % KEEP] = f[i];
         if (m.fresh.size() > RATE) m.fresh.erase(m.fresh.begin(), m.fresh.end() - RATE);
@@ -102,10 +106,11 @@ public:
     }
     bool lost() const { return id && seconds() - last > 5; }
     void close() { if (id) SDL_CloseAudioDevice(id); id = 0; }
-    void feed(Listener& l) {
+    void feed(Listener& l, Parts& p, std::vector<float>& sounds) {
         std::vector<float> take;
-        { std::lock_guard hold(lock); take.swap(fresh); }
+        { std::lock_guard hold(lock); take.swap(fresh); p.copy(parts), parts.taken(); }
         l.push(take.data(), take.size());
+        sounds = std::move(take);
     }
     // Mono, 16 kHz, made louder: what naming a record needs. As base64, for the pipe.
     std::string clip(double length, double& from, double& lasts) {
@@ -210,6 +215,16 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (o.count("parts")) { // the same, for its drums, bass and melody
+            auto sound = readWav(o["wav"]);
+            Parts parts(48000);
+            for (size_t i = 0; i + 512 <= sound.size(); i += 512) {
+                parts.taken(), parts.push(&sound[i], 512);
+                std::printf("{\"drums\":%.5f,\"bass\":%.5f,\"melody\":%.5f,\"kickHit\":%.2f,\"snareHit\":%.2f,\"height\":%.2f}\n", parts.raw[0], parts.raw[1], parts.raw[2], parts.kickHit, parts.snareHit, parts.height);
+            }
+            return 0;
+        }
+
         const bool files = o.count("wav"); // drawing to files, not to a screen
         std::signal(SIGINT, [](int) { stopping = 1; });
         std::signal(SIGTERM, [](int) { stopping = 1; });
@@ -238,7 +253,12 @@ int main(int argc, char** argv) {
         Build build;
         Liquid liquid;
         Music music;
+        Video video;
+        build.video = &video;
+        Milk milk;
+        std::vector<float> sounds; // since the last picture
         char* base = SDL_GetBasePath();
+        const std::string home = base ? base : "";
         Overlay overlay(o.count("fonts") ? o["fonts"] : std::string(base ? base : "") + "fonts");
         SDL_free(base);
         Target canvas;
@@ -251,18 +271,23 @@ int main(int argc, char** argv) {
         std::unique_ptr<Cover> arrived;
         std::thread reader;
         std::string wearing;
-        auto read = [&](const std::string& path) {
-            if (path == wearing) return;
+        auto read = [&](const std::string& path, const std::string& deep = "", bool quiet = false) {
+            if (path == wearing && !quiet) return;
             wearing = path;
             if (reader.joinable()) reader.join();
-            reader = std::thread([&, path] {
-                auto c = path.empty() ? Cover::blank() : Cover::open(path);
+            reader = std::thread([&, path, deep, quiet] {
+                auto c = path.empty() ? Cover::blank() : Cover::open(path, deep);
                 if (!c) { std::printf("{\"problem\":%s}\n", quote("Can't read the picture " + path).c_str()); std::fflush(stdout); return; }
                 std::lock_guard hold(door);
+                c->quiet = quiet && !(arrived && !arrived->quiet);
                 arrived = std::move(c);
             });
         };
-        read(o.count("cover") ? o["cover"] : "");
+        read(o.count("cover") ? o["cover"] : "", o.count("depth") ? o["depth"] : "");
+        auto fetch = [&](const std::string& path) {
+            const char* why = !milk.open(home) ? milk.trouble.c_str() : milk.preset(path) ? nullptr : "It can't play this preset";
+            std::printf(why ? "{\"preset\":false,\"why\":%s}\n" : "{\"preset\":true}\n", why ? quote(why).c_str() : ""), std::fflush(stdout);
+        };
         auto dress = [&] {
             std::unique_ptr<Cover> c;
             { std::lock_guard hold(door); c = std::move(arrived); }
@@ -270,15 +295,17 @@ int main(int argc, char** argv) {
             char look[200];
             std::snprintf(look, sizeof look, "{\"accent\":\"rgb(%d %d %d)\",\"card\":\"rgb(%d %d %d)\"}", int(c->accent[0] * 255), int(c->accent[1] * 255), int(c->accent[2] * 255), int(c->panel[0] * 255), int(c->panel[1] * 255), int(c->panel[2] * 255));
             std::puts(look), std::fflush(stdout);
-            liquid.wear(*c), overlay.wear(*c), build.wear(std::move(c));
+            if (!c->quiet) liquid.wear(*c), overlay.wear(*c), build.wear(std::move(c));
         };
 
         if (files) {
             reader.join();
             auto sound = readWav(o["wav"]);
-            build.start(int(number("way", 0)));
+            build.start(int(number("way", 0)), int(number("shape", -1)));
             dress();
             canvas.size(w, h, GL_RGBA8, GL_UNSIGNED_BYTE, true);
+            if (o.count("preset")) fetch(o["preset"]);
+            if (o.count("video")) video.open(o["video"], number("from", 0), int(number("place", 1)));
             if (o.count("say")) { // orders for the overlay, one a line
                 std::ifstream in(o["say"]);
                 for (std::string l; std::getline(in, l);) overlay.hear(l, 0);
@@ -290,12 +317,16 @@ int main(int argc, char** argv) {
             for (int f = 0; f < frames; f++) {
                 size_t a = size_t(f) * 800 % sound.size();
                 listener.push(&sound[a], std::min<size_t>(800, sound.size() - a));
+                music.parts.taken(), music.parts.push(&sound[a], std::min<size_t>(800, sound.size() - a));
                 music.hear(listener, 1 / 60.0);
                 if (bench) glFinish();
                 double began = seconds();
-                if (visual == "liquid") liquid.draw({canvas.frame, w, h}, listener, f / 60.0, 1 / 60.0);
+                sounds.assign(&sound[a], &sound[a] + std::min<size_t>(800, sound.size() - a));
+                if (o.count("video")) { video.tick(seconds(), 1 / 60.0); if (o.count("shots")) SDL_Delay(16); }
+                if (visual == "milk" && milk.ready()) milk.draw(canvas, sounds, 60);
+                else if (visual == "liquid") liquid.draw({canvas.frame, w, h}, listener, f / 60.0, 1 / 60.0);
                 else build.draw({canvas.frame, w, h}, music);
-                overlay.draw({canvas.frame, w, h}, f / 60.0, 1 / 60.0, visual != "liquid");
+                overlay.draw({canvas.frame, w, h}, f / 60.0, 1 / 60.0, visual == "build");
                 if (bench) glFinish(), times[visual == "liquid" ? 0 : int(build.at() / 8)].push_back((seconds() - began) * 1000);
                 if (f % every || !o.count("shots")) continue;
                 glBindFramebuffer(GL_FRAMEBUFFER, canvas.frame);
@@ -320,12 +351,13 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
 
         Governor governor;
-        Sharpness sharpness;
+        Sharpness sharpness, dairy; // Liquid's, and projectM's
+        dairy.tall = 720;
         std::vector<double> gaps, costs;
         struct { std::string name; double until = 0; std::vector<double> gaps, costs; int grains = 0; } test;
         double last = seconds(), told = last, tried = last, looked = 0, said = 0;
         double changed = last;
-        auto change = [&](const std::string& to) { if (to == "build" || to == "liquid") visual = to; governor.costs.clear(), sharpness.costs.clear(), changed = last; };
+        auto change = [&](const std::string& to) { if (to == "build" || to == "liquid" || (to == "milk" && milk.open(home))) visual = to; governor.costs.clear(), sharpness.costs.clear(), changed = last; };
         while (!stopping) {
             for (SDL_Event e; SDL_PollEvent(&e);) {
                 if (e.type == SDL_QUIT) stopping = 1;
@@ -346,7 +378,14 @@ int main(int argc, char** argv) {
                 else if (what == "mic") mic.close(), mic.open(o.count("mic") ? o["mic"] : "");
                 else if (what == "visual") change(rest);
                 else if (what == "height") lines = std::atof(rest.c_str());
-                else if (what == "cover") read(rest);
+                else if (what == "cover") { auto p = split(rest, '\t'); read(p[0], p.size() > 1 ? p[1] : ""); }
+                else if (what == "depth") read(wearing, rest, true);
+                else if (what == "video") {
+                    auto p = split(rest, '\t');
+                    if (p.size() == 3) video.open(p[0], std::atof(p[1].c_str()), std::atoi(p[2].c_str()));
+                    else video.close_();
+                } else if (what == "at") video.at = std::atof(rest.c_str());
+                else if (what == "preset") fetch(rest);
                 else if (what == "clip") {
                     double from = 0, lasts = 0;
                     std::string c = mic.clip(std::min(12.0, std::atof(rest.c_str())), from, lasts);
@@ -363,7 +402,8 @@ int main(int argc, char** argv) {
             double now = seconds(), real = std::min(0.1, now - last), gap = now - last;
             last = now;
             if (mic.lost() && now - tried > 5) tried = now, mic.close(), mic.open(o.count("mic") ? o["mic"] : "");
-            mic.feed(listener);
+            mic.feed(listener, music.parts, sounds);
+            video.tick(now, real);
             music.hear(listener, real);
             if (now - said > 0.1) {
                 said = now;
@@ -371,8 +411,8 @@ int main(int argc, char** argv) {
             }
 
             SDL_GL_GetDrawableSize(window, &w, &h);
-            int tall = lines > 0 ? int(lines) : std::min(h, visual == "liquid" ? sharpness.tall : 1080), broad = int(std::round(double(w) / h * tall));
-            bool direct = tall == h;
+            int tall = lines > 0 ? int(lines) : std::min(h, visual == "liquid" ? sharpness.tall : visual == "milk" ? dairy.tall : 1080), broad = int(std::round(double(w) / h * tall));
+            bool direct = tall == h && visual != "milk";
             if (!direct) canvas.size(broad, tall, GL_RGBA8, GL_UNSIGNED_BYTE, true);
             Screen to = direct ? Screen{0, w, h} : Screen{canvas.frame, broad, tall};
             // Now and then, time one picture from start to finish. Waiting for it costs a little, so not every one.
@@ -381,9 +421,10 @@ int main(int argc, char** argv) {
             double began = 0;
             if (timing) glFinish(), began = seconds();
             if (resting) SDL_Delay(200);
+            else if (visual == "milk" && milk.ready()) milk.draw(canvas, sounds, hz);
             else if (visual == "liquid") liquid.draw(to, listener, now, real * (music.gentle ? 0.45 : 1));
             else build.draw(to, music);
-            overlay.draw(to, now, real, visual != "liquid");
+            overlay.draw(to, now, real, visual == "build");
             if (!direct) {
                 glBindFramebuffer(GL_READ_FRAMEBUFFER, canvas.frame);
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -396,6 +437,7 @@ int main(int argc, char** argv) {
                 costs.push_back(cost);
                 if (test.until) test.costs.push_back(cost);
                 if (visual == "build" && build.busy()) governor.saw(cost, 1000 / hz, build.count);
+                if (visual == "milk" && lines <= 0) dairy.saw(cost, 1000 / hz, now);
                 if (visual == "liquid" && lines <= 0) sharpness.saw(cost, 1000 / hz, now);
             }
             SDL_GL_SwapWindow(window);
@@ -416,7 +458,8 @@ int main(int argc, char** argv) {
         }
         mic.close();
         if (reader.joinable()) reader.join();
-        SDL_Quit();
+        std::fflush(stdout);
+        std::_Exit(0); // projectM and the graphics driver don't always part well
         return 0;
     } catch (const std::exception& problem) {
         std::printf("{\"problem\":%s}\n", quote(problem.what()).c_str());

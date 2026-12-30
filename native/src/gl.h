@@ -4,12 +4,14 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 struct Program {
     GLuint id = 0;
     std::map<std::string, GLint> at;
     Program() = default;
-    Program(const std::string& vertex, const std::string& fragment) {
+    // keep: what the vertex shader hands back, for things that remember where they were
+    Program(const std::string& vertex, const std::string& fragment, std::vector<const char*> keep = {}) {
         id = glCreateProgram();
         for (auto [kind, text] : {std::pair{GL_VERTEX_SHADER, &vertex}, std::pair{GL_FRAGMENT_SHADER, &fragment}}) {
             GLuint s = glCreateShader(kind);
@@ -26,6 +28,7 @@ struct Program {
             glAttachShader(id, s);
             glDeleteShader(s);
         }
+        if (!keep.empty()) glTransformFeedbackVaryings(id, GLsizei(keep.size()), keep.data(), GL_INTERLEAVED_ATTRIBS);
         glLinkProgram(id);
         GLint ok = 0;
         glGetProgramiv(id, GL_LINK_STATUS, &ok);

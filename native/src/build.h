@@ -1,14 +1,18 @@
 // Build: the cover, out of grains. From living/grains.js, made to suit a Pi:
 // - what never changes about a grain (its seat, colour, and when it lands) is worked out once, and not again for every frame
 // - as grains land, the real cover appears behind them at full sharpness, so there are no gaps and the grains can go
+// - every grain remembers where it is and how fast it goes. The music only pulls and pushes: a kick knocks grains off, the
+//   melody stirs them, and each finds its own way back. So one shape flows into the next, and nothing ever jumps
 // - nothing is drawn twice: the glow is worked out small, and goes only where there is nothing in front of it
 // The cover's colours go to the screen exactly as they are.
 #pragma once
 #include "cover.h"
 #include "gl.h"
+#include "video.h"
 
 class Build {
-    static constexpr double CYCLE = 40 * BEAT, WIND = 36 * BEAT;
+    static constexpr double WIND = 36 * BEAT, BLOWN = 40 * BEAT, CYCLE = 62 * BEAT; // built, whole until WIND, and then a shape
+    enum Shape { AWAY, TORNADO, PLANET, OCEAN, DEEP, SHAPES };
     static constexpr int NET = 96; // corners across the cover once it's whole
     static constexpr float FLOOR = -19.2f, FOV = 46;
 
@@ -23,49 +27,68 @@ vec3 home(vec2 uv,float relief,out float w){vec2 p=(uv-.5)*36.;float r=length(p)
  float hb=age/BEAT-20.,hit=step(0.,hb)*exp(-hb*.55)*exp(-pow((length(uv-.5)-hb*.26)/.05,2.));
  return vec3(p,hit*5.+(relief-.4)*3.6*(1.+.35*bass*all)+w*4.2*(1.-.35*r)+all*.7*sin(p.x*.16+T*.9)*sin(p.y*.13-T*.7));}
 )";
-    static constexpr const char* GRAIN = R"(
-layout(location=0)in vec2 uv;layout(location=1)in vec4 ink;layout(location=2)in vec4 d;layout(location=3)in vec4 land;layout(location=4)in vec4 st;
-uniform float px,kick,voice,grow,glow;uniform vec4 way;flat out mediump vec3 c;
+    // Where every grain is next. Worked out once a picture, and kept on the graphics chip.
+    static constexpr const char* MOVE = R"(
+layout(location=0)in vec2 uv;layout(location=2)in vec4 d;layout(location=3)in vec4 land;layout(location=4)in vec4 st;layout(location=5)in vec4 was;layout(location=6)in vec4 ran;
+uniform float dt,kick,push,snap,hiss,tune,pitch,grow,fresh;uniform vec4 way;uniform int shape;out vec4 is;out vec4 runs;
 vec3 flow(vec3 p,float t){return vec3(sin(p.y*.17+t)+cos(p.z*.13-t*.7),sin(p.z*.15-t*.8)+cos(p.x*.12+t),sin(p.x*.16+t*.6)+cos(p.y*.14-t));}
+vec3 shapeOf(vec2 uv,vec2 p,float deep){
+ float a,h,r;
+ if(shape==1){h=uv.y+.04*(d.x-.5);r=(2.2+15.*h*h+4.*h)*(1.+.22*(d.y-.5))+3.*d.z*d.z*step(.9,d.w);a=uv.x*6.2832+T*(2.6-1.5*h)+d.y*.5;
+  return vec3(cos(a)*r+3.*sin(h*3.+T*.8),h*36.-18.,sin(a)*r+2.*cos(h*2.6-T*.7));}
+ if(shape==2){a=(uv.x-.5)*6.2832+T*.32;h=(uv.y-.5)*2.9;r=13.5+2.2*deep+1.5*bass;
+  if(d.w>.86){float q=19.+7.*d.y;a=a*1.4+d.x*6.28;return vec3(cos(a)*q,.35*(d.z-.5)+sin(a)*q*.30,sin(a)*q*.95);}
+  return vec3(sin(a)*cos(h),sin(h),cos(a)*cos(h))*r;}
+ if(shape==3){vec2 q=vec2((uv.x-.5)*84.,18.-uv.y*66.);r=length(q-vec2(0.,-12.))/42.;
+  return vec3(q.x,-9.+(1.6+2.6*bass)*sin(q.x*.11+T*1.3)*cos(q.y*.13-T)+1.2*sin(q.x*.23-T*1.7+q.y*.1)+6.*wave(r)*(1.-.4*r)+3.*(deep-.4),q.y);}
+ h=(deep-.45)*27.;return vec3(p*(1.-h/74.),h);} // the photo itself, with its far things far
 void main(){
- gl_Position=vec4(9.,9.,9.,1.);gl_PointSize=1.;c=ink.rgb;
+ gl_Position=vec4(9.,9.,9.,1.);gl_PointSize=1.;
  float t1=dot(land,way)*18.*BEAT,fly=1.5+1.1*d.z,k=clamp((age-(t1-fly))/fly,0.,1.),leaves=gone(uv,d.y),out_=max(0.,age-leaves);
- // Behind it the sharp cover is already there, so a grain that has sat for a moment isn't needed until the wind.
- float sits=smoothstep(t1+.3,t1+1.,age)*(1.-smoothstep(leaves-.45,leaves,age));
- if(sits>=1.||out_>2.7)return;
- float e=k*k*k*(k*(k*6.-15.)+10.);e=mix(e,k*k,.45);
- vec2 p=(uv-.5)*36.;float R0=length(p)/25.5;vec3 g;float a;
-#if WAY==0
- float a0=atan(p.y,p.x),R=3.+37.*pow(R0,.85);a=a0-.31*sin(3.*a0)+log(R)*1.5;g=vec3(cos(a)*R,(d.w-.5)*(1.+16./(R*.5+1.)),-sin(a)*R)+(d.xyz-.5)*1.6;
-#elif WAY==1
- if(k<=0.&&d.y>.72)return;
- g=vec3(p.x*.55+(d.x-.5)*9.,17.+13.*(uv.y*.75+.25*d.y)+2.*sin(p.x*.4+T),(d.z-.5)*9.);
-#elif WAY==2
- if(k<=0.&&d.y>.72)return;
- float lane=floor((1.-st.b)*6.999),s=(d.y-.5)*1.5;a=lane*.8976+.4+T*.10+s;g=vec3(cos(a)*31.,sin(a)*19.+(d.z-.5)*2.6,-9.+15.*sin(a*2.-s)+(d.x-.5)*2.6);
-#else
- if(k<=0.&&d.y>.62)return;
- vec2 o=(uv-.5)*2.;o*=sqrt(1.-o.yx*o.yx*.5);float z=sqrt(max(0.,1.-dot(o,o)));g=vec3(o,d.x<.5?z:-z)*(21.+4.*d.y*d.y*d.y);
-#endif
-#if WAY==0||WAY==3
- float ct=cos(T*.18),sn=sin(T*.18);g.xz=mat2(ct,-sn,sn,ct)*g.xz;
-#endif
-#if WAY==0
- g.yz=mat2(.42,-.907,.907,.42)*g.yz;g.xy=mat2(.95,.31,-.31,.95)*g.xy;g.z-=12.;
-#elif WAY==3
- g.z-=6.;
-#endif
- g+=flow(g*(1.+.2*bass),T*.6)*(1.8+2.2*voice)*STIR;g*=1.+(.05+.10*d.z)*kick;
- float w;vec3 q=mix(g,home(uv,st.r*1.2,w),e);float turn=(1.-e)*k*(2.6+1.3*d.y)*TWIST;q.xy=mat2(cos(turn),-sin(turn),sin(turn),cos(turn))*q.xy;
- q+=flow(q+d.xyz*2.,T*.8+d.x*.6)*e*(1.-e)*5.;
- if(out_>0.)q+=vec3(9.+10.*d.x,3.+6.*(d.y-.3),7.*(d.z-.2))*out_*out_*.9+flow(q*1.4+d.xyz,T)*out_*(1.5+2.*d.z)*1.6;
- if(q.y<ground)return;
+ float sits=smoothstep(t1+.3,t1+1.,age)*(1.-smoothstep(leaves-.45,leaves,age)),e=k*k*k*(k*(k*6.-15.)+10.);e=mix(e,k*k,.45);
+ vec2 p=(uv-.5)*36.;float R0=length(p)/25.5,a,w,here=1.;vec3 g,at=home(uv,st.r*1.2,w),q=at;
+ if(k<1.){ // on its way in
+  if(way.x>.5){float a0=atan(p.y,p.x),R=3.+37.*pow(R0,.85);a=a0-.31*sin(3.*a0)+log(R)*1.5;g=vec3(cos(a)*R,(d.w-.5)*(1.+16./(R*.5+1.)),-sin(a)*R)+(d.xyz-.5)*1.6;}
+  else if(way.y>.5){here=step(d.y,.72);g=vec3(p.x*.55+(d.x-.5)*9.,17.+13.*(uv.y*.75+.25*d.y)+2.*sin(p.x*.4+T),(d.z-.5)*9.);}
+  else if(way.z>.5){here=step(d.y,.72);float lane=floor((1.-st.b)*6.999),s=(d.y-.5)*1.5;a=lane*.8976+.4+T*.10+s;g=vec3(cos(a)*31.,sin(a)*19.+(d.z-.5)*2.6,-9.+15.*sin(a*2.-s)+(d.x-.5)*2.6);}
+  else{here=step(d.y,.62);vec2 o=(uv-.5)*2.;o*=sqrt(1.-o.yx*o.yx*.5);float z=sqrt(max(0.,1.-dot(o,o)));g=vec3(o,d.x<.5?z:-z)*(21.+4.*d.y*d.y*d.y);}
+  if(k>0.)here=1.;
+  float ct=cos(T*.18),sn=sin(T*.18);if(way.x+way.w>.5)g.xz=mat2(ct,-sn,sn,ct)*g.xz;
+  if(way.x>.5){g.yz=mat2(.42,-.907,.907,.42)*g.yz;g.xy=mat2(.95,.31,-.31,.95)*g.xy;g.z-=12.;}else if(way.w>.5)g.z-=6.;
+  q=mix(g,at,e);float turn=(1.-e)*k*(2.6+1.3*d.y)*(1.-.88*way.y);q.xy=mat2(cos(turn),-sin(turn),sin(turn),cos(turn))*q.xy;
+ }
+ float loose=1.-e,thin=1.;
+ if(out_>0.){loose=min(1.,out_*.8);
+  if(shape==0){q=at+vec3(9.+10.*d.x,3.+6.*(d.y-.3),7.*(d.z-.2))*out_*out_*.9;thin=1.-smoothstep(1.4,2.6,out_);}
+  else{float f=smoothstep(0.,1.,out_/2.6);q=mix(at,shapeOf(uv,p,st.r*1.2),f)+vec3(0.,0.,9.*sin(f*3.14)*(d.z-.3));}}
+ vec3 x=was.xyz,v=ran.xyz,off=x-q;float far=length(off),knocked=sits*smoothstep(.1,1.2,far);
+ // The pull home: firm where it has to land on time, soft where it's free, and softest for one that was knocked off.
+ float firm=out_>0.&&(shape==2||shape==4)?1.:0.,pull=mix(mix(95.,mix(13.,34.,firm),loose),5.,knocked),drag=2.*sqrt(pull)*mix(.95,.6,max(loose,knocked));
+ vec3 force=-off*pull-v*drag;
+ float free=max(loose,knocked);
+ force+=flow(x*(1.+.2*bass)+d.xyz*3.,T*.7)*free*(4.+30.*tune)*(1.-.45*firm);                     // the melody stirs,
+ force+=vec3(-x.z,(pitch-.4)*14.,x.x)*free*tune*(1.-.7*firm)*vec3(.5,1.,.5);                     // and carries them round, higher as it goes higher
+ v+=force*dt;
+ // The drums: a kick throws them out from the middle, a snare shakes them sideways.
+ float ring=exp(-pow((R0-.42*d.w)/.35,2.)),luck=step(mix(.35,.0,loose),fract(d.x*7.3+d.y*3.1+T*.37));
+ vec3 out3=normalize(vec3(p.x+(d.x-.5)*6.,p.y+(d.z-.5)*6.,9.+8.*d.w));if(shape>0&&out_>1.5)out3=normalize(x+vec3(.01));
+ v+=out3*push*luck*mix(17.*ring,7.+9.*d.z,loose)*(.5+d.w);
+ v+=(d.zxy-.5)*vec3(1.,.8,.7)*snap*luck*mix(9.,13.,loose);
+ x+=v*dt;
+ float still=sits*(1.-smoothstep(.25,1.3,length(x-q)));                              // sat, and behind the sharp cover: not needed
+ float land_=exp(-pow((age-t1)/.13,2.))*step(.01,k);
+ float full=mix((.10+.13*pow(d.y,6.))*min(grow,1.35),36./SEATS*1.95*grow,max(e*(1.-loose),(shape>0?.62:.0)*smoothstep(0.,2.,out_)));
+ float want=full*(1.+land_*.9)*(1.+.7*hiss*free*step(.7,d.y))*(1.-still)*here*thin;
+ float size=want>was.w||land_>.1?mix(was.w,want,1.-exp(-dt*(land_>.1?40.:5.))):mix(was.w,want,1.-exp(-dt*9.));
+ if(fresh>.5||(still>=1.&&size<.004)){x=q;v=vec3(0.);size=fresh>.5?0.:size;}
+ is=vec4(x,size);runs=vec4(v,0.);
+})";
+    static constexpr const char* GRAIN = R"(#version 300 es
+precision highp float;layout(location=0)in vec2 uv;layout(location=1)in vec4 ink;layout(location=5)in vec4 was;uniform mat4 view;uniform mediump sampler2D film;uniform float shows;uniform float px,glow,ground,flip;flat out mediump vec3 c;
+void main(){gl_Position=vec4(9.,9.,9.,1.);gl_PointSize=1.;c=ink.rgb;vec3 q=was.xyz;if(was.w<.01||q.y<ground)return;
+ if(shows>0.)c=mix(c,textureLod(film,vec2(.5+(uv.x-.5)*.5625,uv.y),0.).rgb,shows);
  if(flip>.5){float h=q.y-ground;q.y=ground-h;c*=.30*exp(-h*.07);}
- float land_=exp(-pow((age-t1)/.13,2.)),seen=smoothstep(0.,1.1,age+1.25+d.y*.5)*(1.-smoothstep(1.4,2.6,out_));
- float size=mix((.10+.13*pow(d.y,6.))*min(grow,1.35),36./SEATS*1.95*grow,e)*(1.+land_*step(.01,k)*.9)*(1.+out_*.4)*(1.-sits)*sqrt(seen);
- vec4 v=view*vec4(q,1.);
- if(glow>0.){if(e>.97&&out_<=0.)return;gl_PointSize=max(3.,glow*px/v.w);gl_Position=v;return;}
- float dot_=size*px/v.w;if(dot_<.35)return;gl_PointSize=max(1.,dot_);gl_Position=v;
+ vec4 v=view*vec4(q,1.);if(v.w<1.)return;float s=was.w*px/v.w;if(glow>0.){c*=min(1.,was.w*8.);s=max(3.,glow*px/v.w);}if(s<.35)return;gl_PointSize=max(1.,s);gl_Position=v;
 })";
     static constexpr const char* DOT = R"(#version 300 es
 precision mediump float;flat in vec3 c;out vec4 o;void main(){vec2 p=gl_PointCoord-.5;if(dot(p,p)>.25)discard;o=vec4(c,1.);})";
@@ -77,13 +100,14 @@ layout(location=0)in vec2 at;layout(location=1)in float relief;out vec2 uv;out m
 void main(){uv=at;float w;vec3 q=home(at,relief,w);q.z-=.12*(1.-whole());lifted=w;shade=1.;
  if(flip>.5){float h=q.y-ground;q.y=ground-h;shade=.30*exp(-max(0.,h)*.07);}gl_Position=view*vec4(q,1.);})";
     static constexpr const char* PRINT = R"(
-precision highp float;in vec2 uv;in mediump float shade,lifted;uniform mediump sampler2D cover,landing,dust;uniform vec4 way;uniform float age,dark;out vec4 o;
+precision highp float;in vec2 uv;in mediump float shade,lifted;uniform mediump sampler2D cover,landing,dust,film;uniform float shows;uniform vec4 way;uniform float age,dark;out vec4 o;
 void main(){
 #if LOOSE
  float die=texture(dust,uv).r;
  if(age<dot(texture(landing,uv),way)*11.25||age>22.5+2.*(uv.x*.55+(1.-uv.y)*.45)+.5*die)discard;
 #endif
  vec3 c=texture(cover,vec2(uv.x,1.-uv.y)).rgb;
+ if(shows>0.)c=mix(c,texture(film,vec2(.5+(uv.x-.5)*.5625,uv.y)).rgb,shows);
  // On a dark cover the black lets a little of the light behind it through, where the music lifts it.
  float black=1.-smoothstep(.02,.16,max(c.r,max(c.g,c.b)));
  vec2 edge=min(uv,1.-uv)/fwidth(uv);
@@ -98,26 +122,22 @@ void main(){vec2 q=(v-.5)*2.*vec2(.4245*wide,.4245);float L=length(q),ang=atan(q
  for(int y=-1;y<2;y++)for(int x=-1;x<2;x++)z+=pow(textureLod(cover,vec2(.5+q.x*.55+float(x)*.055,.5-q.y*.62+float(y)*.055),6.5).rgb,vec3(2.2))*float((2-abs(x))*(2-abs(y)))/16.;
  l+=z*.045*(1.-dark)*exp(-L*L*.55)*(.8+.35*beat);l*=exp(-L*L*2.4);o=vec4(pow(l,vec3(1./2.2)),1.);})";
     static constexpr const char* WALL = R"(#version 300 es
-precision highp float;in vec2 v;uniform mediump sampler2D room,grit;uniform vec2 shift;out vec4 o;
-void main(){o=vec4(texture(room,v).rgb+(texelFetch(grit,ivec2(gl_FragCoord.xy+shift)&127,0).r-.5)/255.,1.);})";
+precision highp float;in vec2 v;uniform mediump sampler2D room,grit,film;uniform vec2 shift;uniform float shows;out vec4 o;
+void main(){vec3 c=texture(room,v).rgb;if(shows>0.){vec2 q=v-.5;c=mix(c,texture(film,v).rgb*.45*(1.-dot(q,q)*1.1),shows);}o=vec4(c+(texelFetch(grit,ivec2(gl_FragCoord.xy+shift)&127,0).r-.5)/255.,1.);})";
 
-    Program grain[4], haze[4], loose, whole, room, wall;
-    GLuint seats = 0, seatsAt = 0, net = 0, netAt = 0, netPlaces = 0, netRelief = 0, corners = 0, history = 0;
-    GLuint queue = 0, grit = 0;       // the grains in the order they land, and a little noise against banding
-    std::array<GLsizei, 257> passed{}; // how many of them have landed by each moment
-    int queued = 0, queuedWay = -1;
+    Program move, grain, haze, loose, whole, room, wall;
+    GLuint seats = 0, net = 0, netAt = 0, netPlaces = 0, netRelief = 0, corners = 0, history = 0;
+    GLuint places[2] = {}, moveAt[2] = {}, drawAt[2] = {}; // where the grains are, and where they were
+    int here = 0;
+    bool fresh = true;                                     // a new cover: nobody is anywhere yet
+    int shape = AWAY, turn = 0;
+    GLuint grit = 0;                                       // a little noise against banding
     long frame = 0;
     GLuint cover = 0, landing = 0, dust = 0, spill = 0;
     Target small;
     std::unique_ptr<Cover> now, next;
     double age = 0, yaw = 0, up = 0.1, far = 95, aim = 0;
     int way = 0;
-
-    static std::string grainSource(int way) {
-        const char* stir[] = {".28", ".7", ".7", ".45"};
-        return "#version 300 es\nprecision highp float;\n#define WAY " + std::to_string(way) + "\n#define SEATS " + std::to_string(Cover::SEATS) + ".\n#define STIR " + stir[way] +
-               "\n#define TWIST " + (way == 1 ? ".12" : "1.") + "\n" + HOME + GRAIN;
-    }
 
     void dress() {
         now = std::move(next);
@@ -139,34 +159,20 @@ void main(){o=vec4(texture(room,v).rgb+(texelFetch(grit,ivec2(gl_FragCoord.xy+sh
             }
         glBindBuffer(GL_ARRAY_BUFFER, netRelief);
         glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(z.size() * 4), z.data(), GL_STATIC_DRAW);
-        landed.clear();
-        for (auto& g : now->grains) landed.push_back({g.land[0], g.land[1], g.land[2], g.land[3]});
-        queuedWay = -1;
+        if (!now->quiet) fresh = true;
         now->grains = {}, now->landing = {}, now->pixels = {}; // the graphics chip has them now
     }
 
-    std::vector<std::array<uint8_t, 4>> landed; // when each grain does
-    // Which grains to draw, once for every build. Those that have sat for a moment are behind the sharp cover, so they don't
-    // have to be worked out again and again: drawing starts after them.
-    void line() {
-        if (queued == count && queuedWay == way) return;
-        std::vector<uint32_t> list;
-        list.reserve(size_t(count));
-        passed.fill(0);
-        for (uint32_t i : now->order[way]) if (i < uint32_t(count)) list.push_back(i), passed[landed[i][size_t(way)] + 1u]++;
-        for (size_t i = 0; i < 256; i++) passed[i + 1] += passed[i];
-        glBindVertexArray(seatsAt);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, queue);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(list.size() * 4), list.data(), GL_DYNAMIC_DRAW);
-        queued = count, queuedWay = way;
-    }
-
 public:
+    Video* video = nullptr;
+    int only = -1;               // always this shape, for looking at one
     int count = 90000;           // grains to draw; main.cpp finds out how many this computer can manage
     static constexpr int MOST = Cover::SEATS * Cover::SEATS;
 
     Build() {
-        for (int i = 0; i < 4; i++) grain[i] = Program(grainSource(i), DOT), haze[i] = Program(grainSource(i), HAZE);
+        move = Program("#version 300 es\nprecision highp float;\n#define SEATS " + std::to_string(Cover::SEATS) + ".\n" + HOME + MOVE,
+                       "#version 300 es\nprecision lowp float;out vec4 o;void main(){o=vec4(0.);}", {"is", "runs"});
+        grain = Program(GRAIN, DOT), haze = Program(GRAIN, HAZE);
         std::string sheet = std::string("#version 300 es\nprecision highp float;\n") + HOME + SHEET;
         loose = Program(sheet, std::string("#version 300 es\n#define LOOSE 1\n") + PRINT);
         whole = Program(sheet, std::string("#version 300 es\n#define LOOSE 0\n") + PRINT);
@@ -174,20 +180,37 @@ public:
         wall = Program(FLAT, WALL);
         small.size(240, 135, GL_RGB10_A2, GL_UNSIGNED_INT_2_10_10_10_REV, false);
 
-        glGenVertexArrays(1, &seatsAt);
         glGenBuffers(1, &seats);
-        glGenBuffers(1, &queue);
-        glBindVertexArray(seatsAt);
-        glBindBuffer(GL_ARRAY_BUFFER, seats);
+        glGenBuffers(2, places);
+        glGenVertexArrays(2, moveAt);
+        glGenVertexArrays(2, drawAt);
         constexpr int step = sizeof(Cover::Grain);
-        glVertexAttribPointer(0, 2, GL_UNSIGNED_SHORT, GL_TRUE, step, nullptr);
-        for (int i = 1; i < 5; i++) glVertexAttribPointer(i, 4, GL_UNSIGNED_BYTE, GL_TRUE, step, reinterpret_cast<void*>(size_t(i * 4)));
-        for (int i = 0; i < 5; i++) glEnableVertexAttribArray(i);
+        for (int side = 0; side < 2; side++) {
+            glBindBuffer(GL_ARRAY_BUFFER, places[side]);
+            glBufferData(GL_ARRAY_BUFFER, MOST * 32, nullptr, GL_DYNAMIC_COPY);
+            for (GLuint at : {moveAt[side], drawAt[side]}) {
+                const bool moves = at == moveAt[side];
+                glBindVertexArray(at);
+                glBindBuffer(GL_ARRAY_BUFFER, seats);
+                for (int i = 0; i < 5; i++) {
+                    if (moves ? i == 1 : i > 1) continue;
+                    if (i) glVertexAttribPointer(GLuint(i), 4, GL_UNSIGNED_BYTE, GL_TRUE, step, reinterpret_cast<void*>(size_t(i * 4)));
+                    else glVertexAttribPointer(0, 2, GL_UNSIGNED_SHORT, GL_TRUE, step, nullptr);
+                    glEnableVertexAttribArray(GLuint(i));
+                }
+                glBindBuffer(GL_ARRAY_BUFFER, places[side]);
+                glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, 32, nullptr);
+                glEnableVertexAttribArray(5);
+                if (!moves) continue;
+                glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, 32, reinterpret_cast<void*>(16));
+                glEnableVertexAttribArray(6);
+            }
+        }
 
-        std::vector<float> places;
+        std::vector<float> net_;
         std::vector<uint16_t> order;
         for (int y = 0; y <= NET; y++)
-            for (int x = 0; x <= NET; x++) places.push_back(float(x) / NET), places.push_back(float(y) / NET);
+            for (int x = 0; x <= NET; x++) net_.push_back(float(x) / NET), net_.push_back(float(y) / NET);
         for (int y = 0; y < NET; y++)
             for (int x = 0; x < NET; x++) {
                 int a = y * (NET + 1) + x;
@@ -198,7 +221,7 @@ public:
         glBindVertexArray(netAt);
         glGenBuffers(1, &netPlaces);
         glBindBuffer(GL_ARRAY_BUFFER, netPlaces);
-        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(places.size() * 4), places.data(), GL_STATIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(net_.size() * 4), net_.data(), GL_STATIC_DRAW);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
         glGenBuffers(1, &netRelief);
         glBindBuffer(GL_ARRAY_BUFFER, netRelief);
@@ -217,10 +240,14 @@ public:
 
     // A new cover: the wind takes the old one, then the new one builds itself.
     void wear(std::unique_ptr<Cover> c) {
+        if (c->quiet && next && !next->quiet) c->quiet = false; // the one it belongs to hasn't been on yet
         next = std::move(c);
-        if (now && age < WIND) age = age > 14 * BEAT ? WIND : CYCLE - 0.01;
+        if (!now || next->quiet) return;
+        if (age < 14 * BEAT) age = CYCLE - 0.01;
+        else if (age < WIND) shape = AWAY, age = WIND;
+        else if (shape != AWAY && age < CYCLE) age = CYCLE - 0.01; // it's a shape: the new cover builds itself where that was
     }
-    void start(int style) { way = style & 3, age = 0; }
+    void start(int style, int as = -1) { way = style & 3, age = 0, only = as; }
     double at() const { return age / BEAT; }
     bool busy() const { return age < 20.2 * BEAT || age > 35 * BEAT; } // are there grains in the air?
 
@@ -228,23 +255,23 @@ public:
         age += m.dt;
         double off = std::fmod(std::fmod(age - m.clock, BEAT) + BEAT * 1.5, BEAT) - BEAT / 2;
         age = std::max(0.0, age - off * near(m.dt, 3));
-        if (age > CYCLE || !now) {
-            if (now) age -= CYCLE, way = (way + 1) & 3;
+        if (age > (shape == AWAY && age > WIND ? BLOWN : CYCLE) || !now) {
+            if (now) age = 0, way = (way + 1) & 3, shape = AWAY;
             if (next) dress();
             if (!now) return;
         }
+        if (age < WIND && beatsOf(age - m.dt) < 35 && beatsOf(age) >= 35) choose();
 
         frame++;
-        if (busy()) line();
-        // Everything before this has landed and been covered up. In the wind, all of them fly again.
-        const int over = age > 30 * BEAT ? 0 : int(clamp((age - 1.05) / Cover::LANDED * 255, 0, 255));
-        const GLsizei skip = passed[size_t(over)];
+        // While the cover is whole, a third of the grains are enough for the drums to knock off.
+        const int some = busy() ? count : count / 3;
 
         // The camera: close and still while the song holds back, wide and restless when it opens up.
-        double beats = age / BEAT, finished = smooth((beats - 15) / 5) * (1 - smooth((beats - 36) / 3)), lift = m.song.lift;
-        double facing = 0.42 * std::sin(m.motion * 0.24) * 0.8 * (0.45 + 0.9 * lift), wide = 0.88 + 0.2 * lift + 0.1 * m.song.surge, ease = near(m.dt, 1.7);
+        const bool shaped = shape != AWAY && age > WIND;
+        double beats = age / BEAT, finished = smooth((beats - 15) / 5) * (1 - smooth((beats - 36) / 3) * (shape == DEEP ? 0.35 : 1)), lift = m.song.lift;
+        double facing = (shaped && shape == DEEP ? 0.75 : 0.42) * std::sin(m.motion * (shaped && shape == DEEP ? 0.5 : 0.24)) * 0.8 * (0.45 + 0.9 * lift), wide = 0.88 + 0.2 * lift + 0.1 * m.song.surge, ease = near(m.dt, 1.7);
         yaw += std::atan2(std::sin(facing - yaw), std::cos(facing - yaw)) * near(m.dt, 2.2);
-        up += (0.05 - up) * ease;
+        up += ((shaped && shape == OCEAN ? 0.26 : shaped && shape == PLANET ? 0.14 : 0.05) - up) * ease;
         far += ((80 - 23 * finished) * wide - far) * ease;
         aim += (-1.5 - aim) * ease;
         double e = clamp(up + 0.05 * std::sin(m.motion * 0.4), 0.03, 1.5), d = far * (1 - 0.017 * m.punch);
@@ -254,6 +281,8 @@ public:
 
         look(0, history);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, Music::PAST, 1, GL_RED, GL_UNSIGNED_BYTE, m.wave.data());
+        const GLuint film = video && video->picture() ? video->picture() : cover;
+        const double shows = video && video->picture() ? smooth(video->shown) : 0;
         look(1, cover), look(2, landing), look(3, dust), look(4, spill);
 
         auto common = [&](Program& p, bool flip) {
@@ -263,13 +292,33 @@ public:
             glUniform4f(p["way"], way == 0, way == 1, way == 2, way == 3);
         };
         auto throwGrains = [&](Program& p, bool flip, int n, double glow) {
-            common(p, flip);
-            p.set("kick", m.kick), p.set("voice", m.voice), p.set("glow", glow), p.set("much", 0.055);
-            p.set("grow", std::sqrt(double(MOST) / count)), p.set("px", px * (glow ? small.h : to.h));
-            glBindVertexArray(seatsAt);
-            if (glow || flip) glDrawArrays(GL_POINTS, 0, n); // any few will do
-            else if (n > skip) glDrawElements(GL_POINTS, n - skip, GL_UNSIGNED_INT, reinterpret_cast<void*>(size_t(skip) * 4));
+            p.use();
+            glUniformMatrix4fv(p["view"], 1, GL_FALSE, view);
+            p.set("ground", shaped && shape == OCEAN ? -100.0 : double(FLOOR)), p.set("flip", flip ? 1.0 : 0.0);
+            look(7, film), p.set("film", 7), p.set("shows", video && video->where == 1 ? shows : 0.0);
+            p.set("glow", glow), p.set("much", 0.055), p.set("px", px * (glow ? small.h : to.h));
+            glBindVertexArray(drawAt[here]);
+            glDrawArrays(GL_POINTS, 0, n);
         };
+
+        // Move them.
+        common(move, false);
+        const Parts& parts = m.parts;
+        const double calm = m.gentle ? 0.35 : 1;
+        move.set("dt", std::min(0.034, m.dt)), move.set("kick", m.kick), move.set("push", m.kickHit * calm * (0.55 + 0.6 * lift)), move.set("snap", m.snareHit * calm * (0.5 + 0.6 * lift));
+        move.set("hiss", parts.hat * calm), move.set("tune", parts.melody * calm), move.set("pitch", parts.height), move.set("fresh", fresh ? 1.0 : 0.0), move.set("shape", shape);
+        move.set("grow", std::sqrt(double(MOST) / count));
+        const bool first = fresh; // everyone, once: those not used now may be later
+        fresh = false;
+        glBindVertexArray(moveAt[here]);
+        glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, places[here ^ 1]);
+        glEnable(GL_RASTERIZER_DISCARD);
+        glBeginTransformFeedback(GL_POINTS);
+        glDrawArrays(GL_POINTS, 0, first ? MOST : some);
+        glEndTransformFeedback();
+        glDisable(GL_RASTERIZER_DISCARD);
+        glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+        here ^= 1;
 
         // The room, small, with a soft glow around the grains that are in the air.
         // It's soft all over, so half as often is enough.
@@ -283,12 +332,10 @@ public:
         room.set("wide", double(to.w) / to.h);
         glUniform3fv(room["a"], 1, now->wall), glUniform3fv(room["b"], 1, now->wall + 3);
         fill();
-        if (busy()) {
-            glEnable(GL_BLEND);
-            glBlendFunc(GL_ONE, GL_ONE);
-            throwGrains(haze[way], false, 2500, 3.2);
-            glDisable(GL_BLEND);
-        }
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        throwGrains(haze, false, 2500, 3.2);
+        glDisable(GL_BLEND);
         }
 
         glBindFramebuffer(GL_FRAMEBUFFER, to.frame);
@@ -298,6 +345,7 @@ public:
         wall.use();
         look(5, small.colour);
         look(6, grit);
+        look(7, film), wall.set("film", 7), wall.set("shows", video && video->where == 2 ? shows : 0.0);
         wall.set("room", 5), wall.set("grit", 6);
         glUniform2f(wall["shift"], float(frame * 37 % 128), float(frame * 61 % 128));
         fill();
@@ -309,10 +357,11 @@ public:
             // A reflection adds its light to the floor. The cover itself only blends at its edges.
             if (flip) glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, flip ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
-            if (busy()) throwGrains(grain[way], flip, flip ? count / 6 : count, 0);
+            if (!flip || !shaped || shape != OCEAN) throwGrains(grain, flip, flip ? some / 6 : some, 0);
             glEnable(GL_BLEND);
-            if (beats < 3.5 || beats > 39.8) { glDisable(GL_BLEND); continue; }
+            if (beats < 3.5 || beats > 40.8) { glDisable(GL_BLEND); continue; }
             common(sheet, flip);
+            look(7, film), sheet.set("film", 7), sheet.set("shows", video && video->where == 1 ? shows : 0.0);
             sheet.set("cover", 1), sheet.set("landing", 2), sheet.set("dust", 3), sheet.set("dark", now->dark);
             glBindVertexArray(netAt);
             glDrawElements(GL_TRIANGLES, GLsizei(corners), GL_UNSIGNED_SHORT, nullptr);
@@ -321,6 +370,11 @@ public:
     }
 
 private:
+    static double beatsOf(double t) { return t / BEAT; }
+    void choose() { // what it turns into after the cover: each in turn, and the wind now and then, or for a new cover
+        static constexpr int turns[] = {TORNADO, DEEP, PLANET, AWAY, OCEAN, DEEP};
+        shape = only >= 0 ? only : next && !next->quiet ? int(AWAY) : turns[turn++ % 6];
+    }
     static void camera(float* out, double yaw, double e, double d, double aim, double wide) {
         double z[3] = {std::sin(yaw) * std::cos(e), std::sin(e), std::cos(yaw) * std::cos(e)}; // from the cover to the eye
         double n = std::hypot(z[0], z[2]), x[3] = {z[2] / n, 0, -z[0] / n};

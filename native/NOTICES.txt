@@ -13,3 +13,13 @@ SDL 2 (https://libsdl.org), under the zlib licence:
 stb_image, stb_image_write and stb_truetype by Sean Barrett (https://github.com/nothings/stb), in the public domain.
 
 The fonts Archivo and Doto, under the SIL Open Font License: see fonts/.
+
+Next to it:
+
+projectM 4.1.8 (https://github.com/projectM-visualizer/projectm, commit 4967dc003e5206d7df3ff447287f7609c47d2343), in the file
+libprojectM-4.so.4, unchanged, under the GNU Lesser General Public License 2.1: see projectM-LICENSE.txt. You can replace the file
+with your own build of it. How this one was built is in .github/workflows/native-app.yml.
+
+Fetched by depth.py when it's first used, and not part of this download:
+
+MiDaS 2.1 small by Intel ISL (https://github.com/isl-org/MiDaS), under the MIT licence; ONNX Runtime, NumPy and Pillow.

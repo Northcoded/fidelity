@@ -3,7 +3,7 @@
 Fidelity on a Raspberry Pi 4 with no browser in between. It's being built up here, on the branch `native-first`, until it does
 everything the web version does. The normal Fidelity doesn't use anything in this folder.
 
-**What it has now:** two visuals (your cover, building itself out of grains, and Liquid), naming records and following them,
+**What it has now:** three visuals (your cover, building itself out of grains, Liquid, and the real projectM), naming records and following them,
 the info card, lyrics, album correction, sides, listening counts, the menu, the TV's remote, phones as a remote, and the
 clock when nothing is playing. **What it doesn't have yet:** the other visuals, changing visual by itself, and themes.
 
@@ -21,6 +21,20 @@ python3 ~/.local/share/fidelity-native/app.py speed                             
 The same command fetches the newest version. When it stops, for whatever reason, the web version comes back. It's one
 folder, `~/.local/share/fidelity-native`, and its settings are in `~/.local/share/fidelity/state/native.json`.
 
+## What moves, and why
+
+- **Grains** have a place and a speed that the graphics chip keeps for each of them, so they carry on, get pushed, and settle.
+- **Drums, bass and melody** are told apart by how they look over time and pitch. The kick pushes, the snare snaps,
+  the bass swells, and the melody stirs.
+- **Real depth.** [`depth.py`](depth.py) works out what's near and far on a cover, on the Pi itself, once for each cover. The
+  first time it fetches 140 MB (MiDaS 2.1 small and what it runs on) into `~/.local/share/fidelity/state/native-depth`. No
+  cover leaves the Pi for this. Until it's done, light is near and dark is far.
+- **Your own videos.** Put them in `~/fidelity-videos`, called `Artist - Title.mp4` (or mkv, webm, mov, m4v, avi). When that
+  song is on, the video plays in the cover and its grains, or behind them, without its sound and in time with the record.
+  *Video timing* in the menu moves it, and is remembered for each song. Needs `sudo apt install ffmpeg`.
+- **projectM** plays the four presets here, your own in `~/.local/share/fidelity/state/projectm/`, and a whole collection from
+  `~/.local/share/fidelity/state/projectm.zip`. A new one comes on every minute. Ones that don't work are skipped from then on.
+
 ## How it's made
 
 `src/` is one C++ program, `fidelity-native`, that listens and draws. [`app.py`](app.py) decides everything else and tells it
@@ -29,7 +43,8 @@ permissions are the same in both. Sound is never saved.
 
 - `./build.sh` needs `g++ pkg-config libsdl2-dev libgles-dev`. `./app.py --any` runs it on any computer with Fidelity's server.
 - `tests/compare.mjs`: it hears exactly what the web version hears. `tests/follow.mjs`: it follows a record exactly as the
-  web version does. `tests/colours.py`: a cover's colours reach the screen untouched.
+  web version does. `tests/parts.py`: each
+  instrument is heard as itself. `tests/colours.py`: a cover's colours reach the screen untouched.
 - GitHub builds the Pi's version on every push to `native-first`, with SDL built in, and puts it in the release
   [`native-trial`](https://github.com/Northcoded/fidelity/releases/tag/native-trial).
 
@@ -38,6 +53,5 @@ permissions are the same in both. Sound is never saved.
 - **Music videos.** YouTube's own player, full screen, muted, and lined up with the record; native comes back when the song
   ends. Needs Chromium while a video is on, and a YouTube Data API key to find videos. Nothing may cover or change the
   player, and videos aren't downloaded. Sync: start from the song's position, let the remote nudge it, and remember that
-  for each song, since videos have intros and other edits. Next to it, a folder of the owner's own video files, which can be
-  blended with the cover, the grains and the glow.
-- More of Living Cover, then the shader visuals, the real projectM, and the decks. Then an OS image around it.
+  for each song, since videos have intros and other edits.
+- More of Living Cover, then the shader visuals and the decks. Then an OS image around it.

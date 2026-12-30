@@ -2,6 +2,7 @@
 // app/js/scenes/heavy/living/engine.js and rise.js.
 #pragma once
 #include "listener.h"
+#include "parts.h"
 #include <array>
 
 constexpr double BEAT = 60.0 / 96, BAR = BEAT * 4; // everything is timed at 96 beats a minute, and the clock runs to suit
@@ -42,6 +43,8 @@ struct Music {
     double kick = 0, bass = 0, voice = 0, keys = 0, clock = 0, motion = 20, punch = 0, dt = 0;
     std::array<uint8_t, PAST> wave{}; // the drums of the last seconds, with the corners taken off
     Rise song;
+    Parts parts{48000};               // drums, bass and melody, as main.cpp last heard them
+    double kickHit = 0, snareHit = 0; // struck since the last picture
     bool gentle = false; // about half the speed, and no jumping on the beat
 
     // real is the time since the last picture. Leaves the time in our own beats in dt.
@@ -54,7 +57,9 @@ struct Music {
         kick = clamp(drum(e.kick) * all + song.surge * 0.5);
         voice += (clamp((e.horn - voiceAt * 0.72) * 2.1) - voice) * near(real, 9);
         keys = e.pad * 0.6;
-        bass += (e.kick * 0.8 - bass) * near(real, e.kick * 0.8 > bass ? 16 : 3.5);
+        double low = std::max(parts.bass * 0.9 * l.active, e.kick * 0.5);
+        bass += (low - bass) * near(real, low > bass ? 16 : 3.5);
+        kickHit = parts.kickHit * l.active, snareHit = parts.snareHit * l.active;
         std::array<float, PAST> lane;
         for (int i = 0; i < PAST; i++) {
             Envelope p = l.env(i * 0.0136);

@@ -3,6 +3,7 @@
 #pragma once
 #include "../vendor/stb_image.h"
 #include "music.h"
+#include <fstream>
 #include <memory>
 #include <numeric>
 #include <random>
@@ -16,7 +17,6 @@ struct Cover {
     int size = 0;
     std::vector<uint8_t> pixels;             // size x size, RGBA, top row first
     std::vector<Grain> grains;               // in no order, so that any number of them is a fair sample
-    std::vector<uint32_t> order[4];          // for each way to build: the grains, first to land first
     std::vector<uint8_t> landing, dust;      // per seat, bottom row first: when it's filled, by each of the four ways; and a die
     std::vector<float> relief;               // SMALL x SMALL, bottom row first, 0 .. 1.15
     std::vector<uint8_t> spill;              // SPILL x SPILL, RGBA
@@ -24,11 +24,22 @@ struct Cover {
     float accent[3], panel[3];               // for words, and what is behind them: readable whatever the cover does
     bool real = true;                        // false when there is no cover yet
 
-    static std::unique_ptr<Cover> open(const std::string& path) {
+    bool quiet = false; // the same cover again, only with its depth: nothing to announce
+    std::vector<float> depth; // SMALL x SMALL, bottom row first, if app.py has worked it out
+
+    static std::unique_ptr<Cover> open(const std::string& path, const std::string& deep = "") {
         int w, h, n;
         uint8_t* raw = stbi_load(path.c_str(), &w, &h, &n, 4);
         if (!raw) return nullptr;
-        auto c = make(raw, w, h);
+        std::vector<float> far;
+        if (std::ifstream in(deep, std::ios::binary); !deep.empty() && in) {
+            std::vector<uint8_t> b((std::istreambuf_iterator<char>(in)), {});
+            if (b.size() == size_t(SMALL) * SMALL) {
+                far.resize(b.size());
+                for (int y = 0; y < SMALL; y++) for (int x = 0; x < SMALL; x++) far[size_t(SMALL - 1 - y) * SMALL + x] = b[size_t(y) * SMALL + x] / 255.f;
+            }
+        }
+        auto c = make(raw, w, h, std::move(far));
         stbi_image_free(raw);
         return c;
     }
@@ -70,8 +81,9 @@ private:
         return out;
     }
 
-    static std::unique_ptr<Cover> make(const uint8_t* raw, int w, int h) {
+    static std::unique_ptr<Cover> make(const uint8_t* raw, int w, int h, std::vector<float> far = {}) {
         auto c = std::make_unique<Cover>();
+        c->depth = std::move(far);
         int s = std::min(w, h), x0 = (w - s) / 2, y0 = (h - s) / 2;
         c->size = s >= 1024 ? 1024 : 512;
         auto big = shrink(raw, w, x0, y0, s, c->size);
@@ -121,6 +133,8 @@ private:
         float lo = order[int(N * 0.02)], hi = order[int(N * 0.985)], gain = std::min(3.f, std::max(1.f, 0.85f / std::max(0.05f, hi - lo)));
         relief.resize(N);
         for (int i = 0; i < N; i++) relief[i] = std::min(1.15f, std::max(0.f, (soft[i] - lo * 0.6f) * gain));
+        // Really near and far, when that's known; until then, bright is near.
+        if (!depth.empty()) for (int i = 0; i < N; i++) relief[i] = 0.05f + depth[i] * 1.0f;
         auto rank = [&](auto value) {
             Plane v(N), o(N);
             std::vector<int> id(N);
@@ -192,13 +206,6 @@ private:
             dust[i] = g.dice[1];
         }
         std::shuffle(grains.begin(), grains.end(), roll);
-        for (int k = 0; k < 4; k++) {
-            uint32_t at[257] = {};
-            for (auto& g : grains) at[g.land[k] + 1]++;
-            for (int i = 0; i < 256; i++) at[i + 1] += at[i];
-            order[k].resize(grains.size());
-            for (uint32_t i = 0; i < grains.size(); i++) order[k][at[grains[i].land[k]]++] = i;
-        }
     }
 
     // Up to five distinct hues, weighted by how vivid they are: Liquid's inks.

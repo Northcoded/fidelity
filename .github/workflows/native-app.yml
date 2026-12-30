@@ -20,6 +20,7 @@ jobs:
     env:
       SDL: "2.32.10"
       SDL_SHA256: 5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
+      PROJECTM: 4967dc003e5206d7df3ff447287f7609c47d2343 # 4.1.8
     steps:
       - name: Tools
         run: |
@@ -42,16 +43,27 @@ jobs:
           grep -E "SDL_(WAYLAND|KMSDRM|PULSEAUDIO|PIPEWIRE|ALSA|OFFSCREEN) |_SHARED " /tmp/sdl.log || true
           cmake --build /tmp/sdl-build -j"$(nproc)" > /dev/null
           cmake --install /tmp/sdl-build > /dev/null
+      - name: Build projectM
+        run: |
+          git init -q /tmp/projectm
+          cd /tmp/projectm
+          git fetch -q --depth 1 https://github.com/projectM-visualizer/projectm.git "$PROJECTM"
+          git checkout -q FETCH_HEAD
+          git submodule update -q --init --depth 1
+          CXXFLAGS="-mcpu=cortex-a72" CFLAGS="-mcpu=cortex-a72" cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/tmp/pm -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_SHARED_LINKER_FLAGS="-static-libstdc++ -static-libgcc" -DENABLE_GLES=ON -DENABLE_PLAYLIST=OFF -DBUILD_TESTING=OFF -DENABLE_SYSTEM_PROJECTM_EVAL=OFF -DENABLE_SYSTEM_GLM=OFF > /tmp/pm.log
+          cmake --build build -j"$(nproc)" > /dev/null
+          cmake --install build --strip > /dev/null
       - name: Build
         env:
           CXXFLAGS: -mcpu=cortex-a72 -Werror
           LDFLAGS: -static-libstdc++ -static-libgcc
         run: |
           export SDL_FLAGS="$(/tmp/sdl/bin/sdl2-config --cflags) $(/tmp/sdl/bin/sdl2-config --static-libs)"
-          native/build.sh
+          PROJECTM=/tmp/pm/lib/libprojectM-4.so.4 native/build.sh
           strip native/out/fidelity-native
           # Anything it needs that a Pi might not have would only be found out on the TV.
-          objdump -p native/out/fidelity-native | awk '/NEEDED/ {print $2}' | tee needed
+          objdump -p native/out/fidelity-native native/out/libprojectM-4.so.4 | awk '/NEEDED/ {print $2}' | tee needed
           ! grep -vE '^(libc|libm|libdl|libpthread|librt|libGLESv2|ld-linux-aarch64)\.so' needed
       - name: It hears what the web version hears, and leaves colours alone
         env:
@@ -61,11 +73,15 @@ jobs:
           python3 native/tests/sound.py /tmp/sound.wav 25 104
           node native/tests/compare.mjs native/out/fidelity-native /tmp/sound.wav
           python3 native/tests/colours.py native/out/fidelity-native /tmp/sound.wav
+          python3 native/tests/parts.py native/out/fidelity-native
           node native/tests/follow.mjs
+          native/out/fidelity-native --wav /tmp/sound.wav --visual milk --preset "native/presets/Sea Glass.milk" --size 320x180 --frames 60 | tee milk
+          grep -q '"preset":true' milk && grep -q '"error":0' milk
       - name: Pack
         run: |
           mkdir pack
-          cp -r native/out/fidelity-native native/app.py native/follow.py native/qr.py native/fonts native/NOTICES.txt pack/
+          cp -r native/out/fidelity-native native/app.py native/follow.py native/qr.py native/depth.py native/presets native/out/libprojectM-4.so.4 native/fonts native/NOTICES.txt pack/
+          cp /tmp/projectm/LICENSE.txt pack/projectM-LICENSE.txt
           echo "$GITHUB_SHA" > pack/VERSION
           tar -czf fidelity-native-arm64.tar.gz -C pack .
           sha256sum fidelity-native-arm64.tar.gz > fidelity-native-arm64.tar.gz.sha256
