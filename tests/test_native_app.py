@@ -32,17 +32,22 @@ NATIVE = """#!{python}
 import json, os, sys, threading, time
 how, home = os.environ["HOW"], os.environ["HOME"]
 def say(**what): print(json.dumps(what), flush=True)
-with open(home + "/started", "a") as f: f.write(json.dumps([sys.argv[1:], os.environ.get("SDL_VIDEODRIVER")]) + "\\n")
-say(ready=True, chip="V3D 4.2", driver="wayland", mic="USB thing", hz=60)
-if how == "crashes": time.sleep(.1); os.abort()
-def listen():
-    while True: say(ear=[1, 0, -20, -60]); time.sleep(.1)
-threading.Thread(target=listen, daemon=True).start()
+audio = "--listen-only" in sys.argv
+if audio:
+    with open(home + "/audio-started", "a") as f: f.write(str(os.getpid()) + "\\n")
+    say(mic="USB thing")
+    def listen():
+        while True: say(ear=[1, 0, -20, -60, 2, 0, 108]); time.sleep(.1)
+    threading.Thread(target=listen, daemon=True).start()
+else:
+    with open(home + "/started", "a") as f: f.write(json.dumps([sys.argv[1:], os.environ.get("SDL_VIDEODRIVER")]) + "\\n")
+    say(ready=True, chip="V3D 4.2", driver="wayland", mic="separate audio process", hz=60)
+    if how == "crashes": time.sleep(.1); os.abort()
 for line in sys.stdin:
     with open(home + "/orders", "a") as f: f.write(line)
-    if line.startswith("clip"): say(clip="UklGRg==", **{"from": time.monotonic() - 4, "seconds": 4})
-    if line.strip() == "quit" and how != "deaf": break
-if how == "deaf": time.sleep(60)
+    if audio and line.startswith("clip"): say(clip="UklGRg==", request=line.split()[2], **{"from": time.monotonic() - 4, "seconds": 4})
+    if line.strip() == "quit" and (audio or how != "deaf"): break
+if not audio and how == "deaf": time.sleep(60)
 """
 ALBUM = {"id": "9", "album": "3D Country", "artist": "Geese", "year": "2023", "cover": "/art/new.jpg", "tracks": [{"title": "Cowboy Nudes", "seconds": 200, "artist": "Geese"}]}
 
@@ -119,18 +124,21 @@ class OnTheTV(unittest.TestCase):
         self.assertIn("card\t1\tCowboy Nudes\tGeese\t3D Country, 2023, Side A?", orders)
         self.assertIn("sing\tLa la\tLater", orders)
         self.assertIn("visual\tlamp", orders)
-        self.assertIn("details\tMusic", orders)
+        self.assertIn("details\t108 BPM", orders)
         stage = self.server.stages[-1]
         self.assertEqual((stage["visual"], stage["record"]["title"], stage["named"]), ("lavalamp", "Cowboy Nudes", True))
         self.assertIn("The web version is back on the TV.", out)
         self.assertTrue((self.home / "tv").exists())
         arguments, driver = json.loads((self.home / "started").read_text())
-        self.assertEqual(arguments[-4:], ["--cover", str(self.art / "old.jpg"), "--room", "-61"])
+        self.assertEqual(arguments[-6:-2], ["--cover", str(self.art / "old.jpg"), "--room", "-61"])
+        self.assertEqual(arguments[-2], "--audio-fd")
         self.assertEqual(driver, "wayland,x11")
 
     def test_the_tv_comes_back_when_the_drawing_keeps_stopping(self):
         out, _ = self.start("crashes").communicate(timeout=40)
         self.assertIn("keeps stopping", out)
+        self.assertEqual(len((self.home / "audio-started").read_text().splitlines()), 1)
+        self.assertIn("clip ", (self.home / "orders").read_text())
         self.assertEqual(len((self.home / "started").read_text().splitlines()), 6)  # twice as it was, and then simpler and simpler
         self.assertTrue((self.home / "tv").exists())
 
@@ -170,6 +178,25 @@ class Buttons(unittest.TestCase):
     def press(self, *keys):
         for key in keys:
             self.app.press(key)
+
+    def test_kms_selects_real_hdmi_card_and_waits_for_modes(self):
+        ports = [{"name": "card0-HDMI-A-1", "status": "disconnected", "modes": []},
+                 {"name": "card1-HDMI-A-1", "status": "connected", "modes": []}]
+        self.assertFalse(native.hdmi_ready(ports))
+        ports[1]["modes"] = ["1920x1080"]
+        self.assertTrue(native.hdmi_ready(ports))
+        self.assertEqual(native.drawing_env({"SDL_VIDEODRIVER": "kmsdrm"}, ports)["SDL_KMSDRM_DEVICE_INDEX"], "1")
+        self.assertEqual(native.drawing_env({"SDL_VIDEODRIVER": "kmsdrm", "SDL_KMSDRM_DEVICE_INDEX": "2"}, ports)["SDL_KMSDRM_DEVICE_INDEX"], "2")
+
+    def test_render_messages_cannot_change_independent_audio(self):
+        app = self.app
+        app.audio, app.process = object(), object()
+        app.handle("audio", app.audio, {"ear": [1, 0, -25, -60, 3, 0, 95]})
+        app.handle("render", app.process, {"ear": [0, 0, -100, -60, 0, 0]})
+        self.assertTrue(app.ear.music)
+        self.assertEqual(app.ear.bpm, 95)
+        app.handle("render", object(), {"stat": "old renderer"})
+        self.assertEqual(app.stat, {})
 
     def test_menu(self):
         self.press("ok", "down", "ok", "down", "ok")  # Now playing, and its second row
