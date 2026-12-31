@@ -203,7 +203,7 @@ public:
     void draw(const Screen& to, const Listener& l, const Music& m, double real) {
         const double wide = double(to.w) / to.h;
         clock += std::min(0.05, real) * (m.gentle ? 0.5 : 1);
-        const double lit = l.music ? 0.35 + 0.35 * m.song.lift + 0.45 * m.kick * (m.gentle ? 0.3 : 1) : 0.15;
+        const double lit = l.heard() ? 0.35 + 0.35 * m.song.lift + 0.45 * m.kick * (m.gentle ? 0.3 : 1) : 0.15;
         glow += (lit - glow) * near(real, lit > glow ? 14 : 3.5);
         flash *= std::exp(-real / 0.7);
         move(m, real, wide);

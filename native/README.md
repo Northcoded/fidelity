@@ -27,6 +27,14 @@ changes to `src/` have to be built by GitHub.
 - **Grains** have a place and a speed that the graphics chip keeps for each of them, so they carry on, get pushed, and settle.
 - **Drums, bass and melody** are told apart by how they look over time and pitch. The kick pushes, the snare snaps,
   the bass swells, and the melody stirs.
+- **Only music counts.** Talk, a door or a fan shouldn't move anything. It listens for notes that are held, new ones that
+  begin, a beat, and few gaps, and is usually sure in about three seconds. Bells, alarms, some vacuum
+  cleaners and a TV with music on can still fool it. Clips only go to Shazam once it's sure, or at most once in ten minutes if it can't decide, for
+  drums alone for example. *Only move to music*
+  under Listening turns it off. ([`src/sure.h`](src/sure.h))
+- **An evening.** The needle goes down, and what was there turns to dust. The dust gathers until the record has a name, and becomes
+  its cover. Between songs the picture calms down. When a side ends it says which one is next, and after the last one the
+  cover blows away. Going to another visual, the old one melts or crumbles. ([`src/melt.h`](src/melt.h))
 - **Drops.** When the bass goes missing and the rest carries on, the cover rises and strains; when it comes back, the cover
   bursts. *React to drops* in the menu turns it off. ([`src/drop.h`](src/drop.h), after Pulsr)
 - **The lava lamp** has the cover's own colours. The bass warms the pool, the kick lights the bulb, and before a drop the wax

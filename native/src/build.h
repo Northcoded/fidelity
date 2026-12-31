@@ -12,13 +12,13 @@
 
 class Build {
     static constexpr double WIND = 36 * BEAT, BLOWN = 40 * BEAT, CYCLE = 62 * BEAT; // built, whole until WIND, and then a shape
-    enum Shape { AWAY, TORNADO, PLANET, OCEAN, DEEP, OBJECT };
+    enum Shape { AWAY, TORNADO, PLANET, OCEAN, DEEP, OBJECT, DUST };
     static constexpr int NET = 96; // corners across the cover once it's whole
     static constexpr float FLOOR = -19.2f, FOV = 46;
 
     // Where a place on the cover is, once the music has hold of it.
     static constexpr const char* HOME = R"(
-uniform mat4 view;uniform float T,age,bass,flip,ground,tense,burst;uniform mediump sampler2D H;
+uniform mat4 view;uniform float T,age,bass,flip,ground,tense,burst,near_;uniform mediump sampler2D H;
 const float BEAT=.625;
 float whole(){return smoothstep(18.*BEAT,20.*BEAT,age);}
 float wave(float r){return texture(H,vec2(clamp(r*.42,.002,.998),.5)).r;}
@@ -43,6 +43,9 @@ vec3 shapeOf(vec2 uv,vec2 p,float deep){
   return vec3(sin(a)*cos(h),sin(h),cos(a)*cos(h))*r;}
  if(shape==3){vec2 q=vec2((uv.x-.5)*84.,18.-uv.y*66.);r=length(q-vec2(0.,-12.))/42.;
   return vec3(q.x,-9.+(1.6+2.6*bass)*sin(q.x*.11+T*1.3)*cos(q.y*.13-T)+1.2*sin(q.x*.23-T*1.7+q.y*.1)+6.*wave(r)*(1.-.4*r)+3.*(deep-.4),q.y);}
+ if(shape==6){ // nobody knows yet what's on: dust, that drifts in and gathers
+  float s=T*(.22+.34*d.z*d.z)*(d.w>.5?1.:.8);a=d.x*6.2832+s;r=mix(40.,17.,near_)*(.22+.78*sqrt(d.y))*(1.+.16*bass+.10*sin(T*.8+d.z*9.));
+  h=(d.w-.5)*mix(34.,15.,near_)*(1.-.35*d.y)+2.2*sin(a*2.+T*.6)+5.*wave(r/40.)*(d.z-.3);return vec3(cos(a)*r*1.25,h,sin(a)*r*.8);}
  if(shape==5){a=.55*sin(T*.37)+max(0.,age-41.*BEAT)*.5*smoothstep(41.*BEAT,46.*BEAT,age);vec3 q=thing.xyz*(25.+1.6*bass+wave(length(thing.xyz)*1.1)*1.6);
   float c=cos(a),s=sin(a);return vec3(q.x*c+q.z*s,q.y-.6,q.z*c-q.x*s);} // the thing on the cover, all the way round
  h=(deep-.45)*27.;return vec3(p*(1.-h/74.),h);} // the photo itself, with its far things far
@@ -83,16 +86,17 @@ void main(){
  x+=v*dt;
  float still=sits*(1.-smoothstep(.25,1.3,length(x-q)));                              // sat, and behind the sharp cover: not needed
  float land_=exp(-pow((age-t1)/.13,2.))*step(.01,k);
- float full=mix((.10+.13*pow(d.y,6.))*min(grow,1.35),36./SEATS*1.95*grow,max(e*(1.-loose),(shape==5?.86:shape>0?.62:.0)*smoothstep(0.,2.,out_)));
+ float full=mix((.10+.13*pow(d.y,6.))*min(grow,1.35),36./SEATS*1.95*grow,max(e*(1.-loose),(shape==5?.86:shape==6?.25+.6*pow(d.y,5.):shape>0?.62:.0)*smoothstep(0.,2.,out_)));
  float want=full*(1.+land_*.9)*(1.+.7*hiss*free*step(.7,d.y))*(1.-still)*here*thin;
  float size=want>was.w||land_>.1?mix(was.w,want,1.-exp(-dt*(land_>.1?40.:5.))):mix(was.w,want,1.-exp(-dt*9.));
  if(fresh>.5||(still>=1.&&size<.004)){x=q;v=vec3(0.);size=fresh>.5?0.:size;}
  is=vec4(x,size);runs=vec4(v,0.);
 })";
     static constexpr const char* GRAIN = R"(#version 300 es
-precision highp float;layout(location=0)in vec2 uv;layout(location=1)in vec4 ink;layout(location=5)in vec4 was;uniform mat4 view;layout(location=7)in vec4 hue;uniform mediump sampler2D film;uniform float shows,turned;uniform float px,glow,ground,flip;flat out mediump vec3 c;
+precision highp float;layout(location=0)in vec2 uv;layout(location=1)in vec4 ink;layout(location=5)in vec4 was;uniform mat4 view;layout(location=7)in vec4 hue;uniform mediump sampler2D film;uniform float shows,turned,blank;uniform float px,glow,ground,flip;flat out mediump vec3 c;
 void main(){gl_Position=vec4(9.,9.,9.,1.);gl_PointSize=1.;c=ink.rgb;vec3 q=was.xyz;if(was.w<.01||q.y<ground)return;
  if(turned>0.)c=mix(c,hue.rgb,turned);
+ if(blank>0.)c=mix(c,vec3(.93,.90,.84)*(.22+.78*fract(uv.x*913.7+uv.y*517.3)),blank);
  if(shows>0.)c=mix(c,textureLod(film,vec2(.5+(uv.x-.5)*.5625,uv.y),0.).rgb,shows);
  if(flip>.5){float h=q.y-ground;q.y=ground-h;c*=.30*exp(-h*.07);}
  vec4 v=view*vec4(q,1.);if(v.w<1.)return;float s=was.w*px/v.w;if(glow>0.){c*=min(1.,was.w*8.);s=max(3.,glow*px/v.w);}if(s<.35)return;gl_PointSize=max(1.,s);gl_Position=v;
@@ -107,10 +111,10 @@ layout(location=0)in vec2 at;layout(location=1)in float relief;out vec2 uv;out m
 void main(){uv=at;float w;vec3 q=home(at,relief,w);q.z-=.12*(1.-whole());lifted=w;shade=1.;
  if(flip>.5){float h=q.y-ground;q.y=ground-h;shade=.30*exp(-max(0.,h)*.07);}gl_Position=view*vec4(q,1.);})";
     static constexpr const char* PRINT = R"(
-precision highp float;in vec2 uv;in mediump float shade,lifted;uniform mediump sampler2D cover,landing,dust,film;uniform float shows;uniform vec4 way;uniform float age,dark,burst;out vec4 o;
+precision highp float;in vec2 uv;in mediump float shade,lifted;uniform mediump sampler2D cover,landing,dust,film;uniform float shows;uniform vec4 way;uniform float age,dark,burst,arrive;out vec4 o;
 void main(){
 #if LOOSE
- float die=texture(dust,uv).r;
+ float die=texture(dust,uv).r;if(die>=arrive)discard;
  if(age<dot(texture(landing,uv),way)*11.25||age>22.5+mix(2.*(uv.x*.55+(1.-uv.y)*.45)+.5*die,.3*length(uv-.5)+.12*die,burst))discard;
 #endif
  vec3 c=texture(cover,vec2(uv.x,1.-uv.y)).rgb;
@@ -121,13 +125,13 @@ void main(){
  o=vec4(c*shade,clamp(min(edge.x,edge.y)+.5,0.,1.)*(1.-.7*dark*black*smoothstep(.12,.8,lifted)));})";
     // The room: black, with the cover's own light thrown softly on the wall. From living/room.js.
     static constexpr const char* ROOM = R"(#version 300 es
-precision highp float;in vec2 v;uniform mediump sampler2D spill,cover;uniform float t,dark,beat,k,wide;uniform vec3 a,b;out vec4 o;
+precision highp float;in vec2 v;uniform mediump sampler2D spill,cover;uniform float t,dark,beat,k,wide,blank;uniform vec3 a,b;out vec4 o;
 void main(){vec2 q=(v-.5)*2.*vec2(.4245*wide,.4245);float L=length(q),ang=atan(q.y,q.x);vec3 c=vec3(0.);
  for(int i=-3;i<4;i++){float g=ang+float(i)*.11;c+=texture(spill,.5+.44*vec2(cos(g),sin(g))*smoothstep(0.,.45,L)).rgb*(4.-abs(float(i)))/16.;}
  c=mix(vec3(dot(c,vec3(.33))),c,.85);float ray=.88+.12*sin(ang*5.+t*.21+sin(ang*3.-t*.13)*1.6),halo=.8*exp(-L*L*4.)*ray+.2*exp(-L*L*1.3);
  vec3 l=c*halo*(.007+.068*dark)*(.75+.35*beat+.25*k)+mix(a,b,.5+.5*sin(q.x*2.+t*.15+q.y*3.))*.003+.002,z=vec3(0.);
  for(int y=-1;y<2;y++)for(int x=-1;x<2;x++)z+=pow(textureLod(cover,vec2(.5+q.x*.55+float(x)*.055,.5-q.y*.62+float(y)*.055),6.5).rgb,vec3(2.2))*float((2-abs(x))*(2-abs(y)))/16.;
- l+=z*.045*(1.-dark)*exp(-L*L*.55)*(.8+.35*beat);l*=exp(-L*L*2.4);o=vec4(pow(l,vec3(1./2.2)),1.);})";
+ l+=z*.045*(1.-dark)*exp(-L*L*.55)*(.8+.35*beat);l*=exp(-L*L*2.4)*(1.-.8*blank);o=vec4(pow(l,vec3(1./2.2)),1.);})";
     static constexpr const char* WALL = R"(#version 300 es
 precision highp float;in vec2 v;uniform mediump sampler2D room,grit,film;uniform vec2 shift;uniform float shows;out vec4 o;
 void main(){vec3 c=texture(room,v).rgb;if(shows>0.){vec2 q=v-.5;c=mix(c,texture(film,v).rgb*.45*(1.-dot(q,q)*1.1),shows);}o=vec4(c+(texelFetch(grit,ivec2(gl_FragCoord.xy+shift)&127,0).r-.5)/255.,1.);})";
@@ -148,6 +152,8 @@ void main(){vec3 c=texture(room,v).rgb;if(shows>0.){vec2 q=v-.5;c=mix(c,texture(
     double age = 0, yaw = 0, up = 0.1, far = 95, aim = 0;
     int way = 0;
     double tense = 0;   // the bass is gone, and may come back any moment
+    bool waiting = false, left = false; // for a name; and nothing on the screen, because the record is over
+    double waited = 0, blank = 0, arrive = 1;
     bool burst = false; // it did, and this is how the cover went
 
     void dress() {
@@ -175,7 +181,7 @@ void main(){vec3 c=texture(room,v).rgb;if(shows>0.){vec2 q=v-.5;c=mix(c,texture(
             }
         glBindBuffer(GL_ARRAY_BUFFER, netRelief);
         glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(z.size() * 4), z.data(), GL_STATIC_DRAW);
-        if (!now->quiet) fresh = true;
+        if (!now->quiet && !waiting) fresh = true; // the dust knows where it is: it becomes the cover from there
         now->grains = {}, now->landing = {}, now->pixels = {}; // the graphics chip has them now
     }
 
@@ -261,11 +267,32 @@ public:
         history = texture(GL_R8, Music::PAST, 1, GL_RED, GL_UNSIGNED_BYTE, nullptr);
     }
 
+    bool gathering() const { return waiting; }
+    // The needle is down, and nobody knows yet what's on. Whatever is there turns to dust.
+    void gather() {
+        if (!now || waiting) return;
+        waiting = true, waited = 0, burst = false, shape = DUST;
+        age = left ? 56 * BEAT : std::max(age, WIND);
+        left = false;
+    }
+    // Nobody is going to say what's on, so it's the cover that was there.
+    void begin() { if (left) left = false, age = 0, fresh = true; }
+    // The record is over: the wind takes the cover, and nothing comes after it.
+    void leave() {
+        if (!now || waiting || left) return;
+        left = true, burst = false, shape = AWAY, age = std::max(age < 20 * BEAT ? 0 : age, WIND);
+    }
     // A new cover: the wind takes the old one, then the new one builds itself.
     void wear(std::unique_ptr<Cover> c) {
         if (c->quiet && next && !next->quiet) c->quiet = false; // the one it belongs to hasn't been on yet
         next = std::move(c);
         if (!now || next->quiet) return;
+        if (waiting) { // there it is
+            dress();
+            waiting = false, shape = AWAY, age = 6 * BEAT, arrive = 0, way = (way + 1) & 3;
+            return;
+        }
+        if (left) { left = false, age = CYCLE; return; }
         if (age < 14 * BEAT) age = CYCLE - 0.01;
         else if (age < WIND) shape = AWAY, age = WIND;
         else if (shape != AWAY && age < CYCLE) age = CYCLE - 0.01; // it's a shape: the new cover builds itself where that was
@@ -278,6 +305,13 @@ public:
         age += m.dt;
         double off = std::fmod(std::fmod(age - m.clock, BEAT) + BEAT * 1.5, BEAT) - BEAT / 2;
         age = std::max(0.0, age - off * near(m.dt, 3));
+        if (waiting) age = std::min(age, 56 * BEAT), waited += m.dt, shape = DUST;
+        if (left) age = std::min(age, BLOWN - 0.01);
+        // Nothing is on: once the cover is whole, it stays so. A new one still comes.
+        if (!m.playing && !next && age > 20.5 * BEAT && age < 34.5 * BEAT) age = std::min(age, 34 * BEAT);
+        blank += ((waiting && age > 38 * BEAT ? 1 : 0) - blank) * near(m.dt, waiting ? 1.6 : 1.9);
+        if (blank < 0.004) blank = 0;
+        arrive = std::min(1.01, arrive + m.dt / 3.2);
         if (age > (shape == AWAY && age > WIND ? BLOWN : CYCLE) || !now) {
             burst = false;
             if (now) age = 0, way = (way + 1) & 3, shape = AWAY;
@@ -291,7 +325,7 @@ public:
         const bool sat = age > 20 * BEAT && age < WIND;
         tense += ((sat ? drop.coming : 0) * (m.gentle ? 0.4 : 1) - tense) * near(m.dt, drop.landed ? 30 : 4);
         const bool thrown = drop.landed && !m.gentle;
-        if (thrown && sat) {
+        if (thrown && sat && !waiting && !left) {
             if (age < 35 * BEAT) choose();
             if (shape == AWAY && !(next && !next->quiet)) choose();
             age = WIND + 0.001, burst = true;
@@ -299,7 +333,7 @@ public:
 
         frame++;
         // While the cover is whole, a third of the grains are enough for the drums to knock off.
-        const int some = busy() ? count : count / 3;
+        const int some = waiting && age > 41 * BEAT ? int(count * (0.05 + 0.75 * smooth((waited - 1) / 9))) : busy() ? count : count / 3;
 
         // The camera: close and still while the song holds back, wide and restless when it opens up.
         const bool shaped = shape != AWAY && age > WIND;
@@ -324,7 +358,7 @@ public:
         auto common = [&](Program& p, bool flip) {
             p.use();
             glUniformMatrix4fv(p["view"], 1, GL_FALSE, view);
-            p.set("T", m.motion), p.set("age", age), p.set("tense", tense), p.set("burst", burst ? 1.0 : 0.0), p.set("bass", m.bass), p.set("ground", FLOOR), p.set("flip", flip ? 1.0 : 0.0), p.set("H", 0);
+            p.set("T", m.motion), p.set("age", age), p.set("tense", tense), p.set("burst", burst ? 1.0 : 0.0), p.set("bass", m.bass), p.set("near_", smooth(waited / 11)), p.set("ground", FLOOR), p.set("flip", flip ? 1.0 : 0.0), p.set("H", 0);
             glUniform4f(p["way"], way == 0, way == 1, way == 2, way == 3);
         };
         auto throwGrains = [&](Program& p, bool flip, int n, double glow) {
@@ -334,6 +368,7 @@ public:
             look(7, film), p.set("film", 7), p.set("shows", video && video->where == 1 ? shows : 0.0);
             // On the object they have its colours, which are the cover's too. They get their own back before the cover does.
             p.set("turned", shaped && shape == OBJECT ? smooth((age - WIND - 0.6) / 2) * (1 - smooth((age - CYCLE + 1.8) / 1.6)) : 0.0);
+            p.set("blank", blank);
             p.set("glow", glow), p.set("much", 0.055), p.set("px", px * (glow ? small.h : to.h));
             glBindVertexArray(drawAt[here]);
             glDrawArrays(GL_POINTS, 0, n);
@@ -367,7 +402,7 @@ public:
         glViewport(0, 0, small.w, small.h);
         room.use();
         room.set("spill", 4), room.set("cover", 1), room.set("t", m.motion), room.set("dark", now->dark), room.set("beat", m.punch + 1.6 * drop.fall - 0.5 * tense), room.set("k", m.keys + 0.3 * m.bass);
-        room.set("wide", double(to.w) / to.h);
+        room.set("wide", double(to.w) / to.h), room.set("blank", blank);
         glUniform3fv(room["a"], 1, now->wall), glUniform3fv(room["b"], 1, now->wall + 3);
         fill();
         glEnable(GL_BLEND);
@@ -400,7 +435,7 @@ public:
             if (beats < 3.5 || beats > 40.8) { glDisable(GL_BLEND); continue; }
             common(sheet, flip);
             look(7, film), sheet.set("film", 7), sheet.set("shows", video && video->where == 1 ? shows : 0.0);
-            sheet.set("cover", 1), sheet.set("landing", 2), sheet.set("dust", 3), sheet.set("dark", now->dark);
+            sheet.set("cover", 1), sheet.set("landing", 2), sheet.set("dust", 3), sheet.set("dark", now->dark), sheet.set("arrive", arrive);
             glBindVertexArray(netAt);
             glDrawElements(GL_TRIANGLES, GLsizei(corners), GL_UNSIGNED_SHORT, nullptr);
             glDisable(GL_BLEND);

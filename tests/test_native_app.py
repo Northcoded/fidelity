@@ -296,6 +296,40 @@ class Buttons(unittest.TestCase):
         row()[4](1)
         self.assertEqual((self.orders[-1], row()[3]), ("chill 0", True))
 
+    def test_it_has_to_be_music(self):
+        jobs = []
+        self.app.work = lambda job, then=None: jobs.append(then)
+        self.app.allowed = True
+        ear = lambda *a: self.app.handle("native", {"ear": list(a)})  # noqa: E731
+        ear(0, 0, -30, -60, 12.0, 0)  # people talking
+        self.app.ask_if_music()
+        self.assertEqual(jobs, [])
+        ear(0, 0, -30, -60, 12.5, 1)  # perhaps: it asks, once
+        for _ in range(3):
+            self.app.ask_if_music()
+        self.assertEqual(len(jobs), 1)
+        jobs[0]({"song": None})
+        self.assertNotIn("known", self.orders)
+        jobs[0]({"song": {"title": "x"}})
+        self.assertEqual(self.orders[-1], "known")
+        self.app.flip_careful(1)
+        self.assertEqual(self.orders[-1], "careful 0")
+
+    def test_the_end_of_a_side(self):
+        song = {"title": "Two", "artist": "A", "seconds": 200}
+        follow = SimpleNamespace(album={"id": 1}, song=song, position=lambda: 198.0, next_track=lambda: {"title": "Three"}, track_of=lambda s: s)
+        self.app.follow, self.app.sides = follow, SimpleNamespace(read=lambda: ["A", True])
+        self.app.side_over()
+        self.assertIn("Side A is over", self.orders[-1])
+        self.assertIn("B is next", self.orders[-1])
+        self.orders.clear()
+        follow.position = lambda: 90.0  # the needle was taken off
+        self.app.side_over()
+        self.assertEqual(self.orders, [])
+        follow.position, follow.next_track = lambda: 199.0, lambda: None
+        self.app.side_over()
+        self.assertEqual(self.orders, ["leave"])
+
     def test_speed_report(self):
         self.app.ear.music = True
         for fps in (60, 60, 30):

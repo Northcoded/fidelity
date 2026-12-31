@@ -5,7 +5,7 @@
 // It talks in lines of JSON on stdout: what it hears ("ear", ten times a second), keys, and how it's doing ("stat").
 // It takes orders on stdin, a line each:
 //   cover <file><tab><depth><tab><object>   depth <file>   object <file>   video <file><tab><seconds><tab><1 in the cover, 2 behind it>   at <seconds>
-//   preset <file>   visual <build|lamp|liquid|milk>   gentle <0|1>   chill <0|1>   height <lines>   clip <seconds>   mic   measure <name> <seconds>   quit
+//   preset <file>   visual <build|lamp|liquid|milk>   gentle <0|1>   gather <1: nobody knows yet what's on, 0: nobody will say>   leave   known   careful <0|1>   chill <0|1>   height <lines>   clip <seconds>   mic   measure <name> <seconds>   quit
 // and those of overlay.h, whose parts have tabs between them.
 // Nothing it hears is written to disk. A clip goes to whoever started it, down the pipe, and only when asked for.
 //
@@ -18,7 +18,9 @@
 #include "build.h"
 #include "lamp.h"
 #include "liquid.h"
+#include "melt.h"
 #include "milk.h"
+#include "sure.h"
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "overlay.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -232,6 +234,16 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (o.count("sure")) { // is it music?
+            auto sound = readWav(o["wav"]);
+            Sure sure;
+            for (size_t i = 0; i + 800 <= sound.size(); i += 800) {
+                sure.push(&sound[i], 800);
+                if (i / 800 % 15 == 0) std::printf("{\"at\":%.2f,\"music\":%s,\"score\":%.2f,\"mean\":%.2f,\"perhaps\":%s}\n", double(i) / 48000, sure.music ? "true" : "false", sure.score, sure.mean, sure.perhaps() ? "true" : "false");
+            }
+            return 0;
+        }
+
         if (o.count("drops")) { // and for the bass going and coming back
             auto sound = readWav(o["wav"]);
             Music music;
@@ -283,6 +295,7 @@ int main(int argc, char** argv) {
         Build build;
         Liquid liquid;
         Lamp lamp;
+        Melt melt;
         Music music;
         Video video;
         build.video = &video;
@@ -304,7 +317,7 @@ int main(int argc, char** argv) {
         std::string wearsThing, wearsDepth;
         std::string wearing = "?"; // nothing yet, not even a blank one
         auto read = [&](const std::string& path, const std::string& deep = "", bool quiet = false, const std::string& thing = "") {
-            if (path == wearing && !quiet) return;
+            if (path == wearing && !quiet && !build.gathering()) return;
             wearing = path;
             wearsThing = thing, wearsDepth = deep;
             if (reader.joinable()) reader.join();
@@ -346,6 +359,8 @@ int main(int argc, char** argv) {
             }
             int frames = int(number("frames", 600)), every = int(number("every", 60));
             std::vector<uint8_t> px(size_t(w) * h * 4);
+            Sure sure;
+            if (o.count("confirm")) listener.open = 0;
             const bool bench = o.count("bench");
             std::map<int, std::vector<double>> times; // by beat, eight at a time
             for (int f = 0; f < frames; f++) {
@@ -353,15 +368,30 @@ int main(int argc, char** argv) {
                 listener.push(&sound[a], std::min<size_t>(800, sound.size() - a));
                 music.parts.taken(), music.parts.push(&sound[a], std::min<size_t>(800, sound.size() - a));
                 sounds.assign(&sound[a], &sound[a] + std::min<size_t>(800, sound.size() - a));
+                if (o.count("confirm")) { // as it is on the TV
+                    sure.push(sounds.data(), sounds.size());
+                    if (!listener.music && sure.music) sure.forget();
+                    if (listener.music && sure.music && listener.open < 0.02) build.gather();
+                    listener.open += ((listener.music && sure.music ? 1 : 0) - listener.open) * near(1 / 60.0, 4);
+                    if (f / 60.0 >= number("named", 1e9) && build.gathering()) wearing = "?", read(o["cover"]), reader.join(), dress();
+                }
                 music.listen(sounds, listener);
                 music.hear(listener, 1 / 60.0);
                 if (bench) glFinish();
                 double began = seconds();
                 if (o.count("video")) { video.tick(seconds(), 1 / 60.0); if (o.count("shots")) SDL_Delay(16); }
+                if (o.count("to") && f == int(number("change", 300))) { // to another visual
+                    melt.was.size(960, 540, GL_RGBA8, GL_UNSIGNED_BYTE, true);
+                    if (visual == "lamp") lamp.draw({melt.was.frame, 960, 540}, listener, music, 0);
+                    else if (visual == "liquid") liquid.draw({melt.was.frame, 960, 540}, listener, music.drop, f / 60.0, 0);
+                    else build.draw({melt.was.frame, 960, 540}, music);
+                    visual = o["to"], melt.begin(visual == "build", false);
+                }
                 if (visual == "milk" && milk.ready()) milk.draw(canvas, sounds, 60);
                 else if (visual == "lamp") lamp.draw({canvas.frame, w, h}, listener, music, 1 / 60.0);
                 else if (visual == "liquid") liquid.draw({canvas.frame, w, h}, listener, music.drop, f / 60.0, 1 / 60.0);
                 else build.draw({canvas.frame, w, h}, music);
+                melt.draw({canvas.frame, w, h}, 1 / 60.0);
                 overlay.draw({canvas.frame, w, h}, f / 60.0, 1 / 60.0, visual == "build");
                 if (bench) glFinish(), times[visual != "build" ? 0 : int(build.at() / 8)].push_back((seconds() - began) * 1000);
                 if (f % every || !o.count("shots")) continue;
@@ -386,6 +416,10 @@ int main(int argc, char** argv) {
         std::printf("{\"ready\":true,\"chip\":%s,\"driver\":%s,\"mic\":%s,\"hz\":%.0f}\n", quote(chip ? chip : "").c_str(), quote(SDL_GetCurrentVideoDriver()).c_str(), quote(mic.name).c_str(), hz);
         std::fflush(stdout);
 
+        Sure sure;
+        bool careful = true; // it waits until it's sure that it's music
+        double sounding = 0; // when the sound began
+        listener.open = 0;
         Governor governor;
         Sharpness sharpness, dairy, wick; // Liquid's, projectM's, and the lamp's
         wick.tall = 720;
@@ -394,8 +428,24 @@ int main(int argc, char** argv) {
         struct { std::string name; double until = 0; std::vector<double> gaps, costs; int grains = 0; } test;
         double last = seconds(), told = last, tried = last, looked = 0, said = 0;
         double changed = last;
+        const double started = last;
         bool better = false; // perhaps there is a better microphone now
-        auto change = [&](const std::string& to) { if (to == "build" || to == "lamp" || to == "liquid" || (to == "milk" && milk.open(home))) visual = to; governor.costs.clear(), sharpness.costs.clear(), changed = last; };
+        auto change = [&](const std::string& to) {
+            const std::string from = visual;
+            if (to == "build" || to == "lamp" || to == "liquid" || (to == "milk" && milk.open(home))) visual = to;
+            governor.costs.clear(), sharpness.costs.clear();
+            if (visual == from) return;
+            if (!overlay.idle() && last > started + 3) { // the last of the old one, without its words
+                melt.was.size(960, 540, GL_RGBA8, GL_UNSIGNED_BYTE, true);
+                const Screen small{melt.was.frame, 960, 540};
+                if (from == "milk") milk.draw(melt.was, {}, hz);
+                else if (from == "lamp") lamp.draw(small, listener, music, 0);
+                else if (from == "liquid") liquid.draw(small, listener, music.drop, last, 0);
+                else build.draw(small, music);
+                melt.begin(visual == "build", music.gentle);
+            }
+            changed = last;
+        };
         while (!stopping) {
             for (SDL_Event e; SDL_PollEvent(&e);) {
                 if (e.type == SDL_QUIT) stopping = 1;
@@ -414,6 +464,10 @@ int main(int argc, char** argv) {
                 std::getline(in >> std::ws, rest);
                 if (what == "quit") stopping = 1;
                 else if (what == "gentle") music.gentle = rest == "1";
+                else if (what == "gather") { if (rest == "1") build.gather(); else build.begin(); }
+                else if (what == "leave") build.leave();
+                else if (what == "careful") careful = rest != "0";
+                else if (what == "known") sure.told(); // it was recognised, so it is music
                 else if (what == "chill") music.chill = rest == "1";
                 else if (what == "mic") mic.close(), mic.open(o.count("mic") ? o["mic"] : "");
                 else if (what == "visual") change(rest);
@@ -451,11 +505,19 @@ int main(int argc, char** argv) {
             }
             mic.feed(listener, music.parts, sounds);
             video.tick(now, real);
+            sure.push(sounds.data(), sounds.size());
+            if (!listener.music) sounding = 0;
+            else if (!sounding) sounding = now;
+            if (!listener.music && sure.music) sure.forget();
+            const bool heard = listener.music && (sure.music || !careful);
+            listener.open += ((heard ? 1 : 0) - listener.open) * near(real, heard ? 3 : 5);
+            if (listener.open < 0.99) for (auto& v : sounds) v *= float(listener.open); // projectM listens to it as it is
+            for (double* v : {&music.parts.bass, &music.parts.melody, &music.parts.hat}) *v *= listener.open;
             music.listen(sounds, listener);
             music.hear(listener, real);
             if (now - said > 0.1) {
                 said = now;
-                std::printf("{\"ear\":[%d,%d,%.1f,%.1f]}\n", listener.music, listener.gaps, listener.db, listener.floor), std::fflush(stdout);
+                std::printf("{\"ear\":[%d,%d,%.1f,%.1f,%.1f,%d]}\n", heard, listener.gaps, listener.db, listener.floor, sounding ? now - sounding : 0.0, sounding && sure.perhaps()), std::fflush(stdout);
             }
 
             SDL_GL_GetDrawableSize(window, &w, &h);
@@ -465,7 +527,7 @@ int main(int argc, char** argv) {
             Screen to = direct ? Screen{0, w, h} : Screen{canvas.frame, broad, tall};
             // Now and then, time one picture from start to finish. Waiting for it costs a little, so not every one.
             const bool resting = overlay.idle(); // only a clock: nothing else needs drawing, and not often
-            bool timing = !resting && now - looked > (now - changed < 20 ? 0.5 : 1.5); // it settles soon
+            bool timing = !resting && !melt.on() && now - looked > (now - changed < 20 ? 0.5 : 1.5); // it settles soon
             double began = 0;
             if (timing) glFinish(), began = seconds();
             if (resting) SDL_Delay(200);
@@ -473,6 +535,7 @@ int main(int argc, char** argv) {
             else if (visual == "lamp") lamp.draw(to, listener, music, real);
             else if (visual == "liquid") liquid.draw(to, listener, music.drop, now, real * (music.gentle ? 0.45 : 1));
             else build.draw(to, music);
+            melt.draw(to, real);
             overlay.draw(to, now, real, visual == "build");
             if (!direct) {
                 glBindFramebuffer(GL_READ_FRAMEBUFFER, canvas.frame);

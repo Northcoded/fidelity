@@ -167,6 +167,7 @@ class Settings:
 
 class Ear:
     music, gaps, db, floor = False, 0, -100.0, -55.0
+    ago, perhaps = 0, False  # how long there has been a sound, and whether it might be music (while it isn't sure)
 
 
 class Sides:
@@ -261,7 +262,8 @@ class App:
         self.stage_busy = False
         self.speeds, self.speed_at, self.stat_at = {}, time.monotonic(), time.monotonic()
         self.changed, self.checked = False, time.monotonic()
-        self.blind = False
+        self.blind = self.side_told = False
+        self.wondered = -1e9
         self.alive_at, self.dark_since, self.born = 0, None, time.monotonic()
         self.safe = int(os.environ.get("FIDELITY_SAFE") or 0)  # 1: only the cover. 2: not even that. It has to draw something
         if self.safe:
@@ -311,6 +313,7 @@ class App:
         threading.Thread(target=self.hear, args=(self.process,), daemon=True).start()
         self.order(f"gentle {int(self.choice('Motion') == 'Gentle')}")
         self.order(f"chill {int(bool(self.settings.get('chill')))}")
+        self.order(f"careful {int(self.settings.get('careful', True))}")
         self.playing = self.preset = None
         if milk:
             self.change_preset()
@@ -378,6 +381,33 @@ class App:
 
     # ---------- the record
 
+    def ask_if_music(self):
+        """Only drums, or only a voice? Then it can't be sure by itself. If Shazam knows it, it's music. At most once in
+        ten minutes: a long talk shouldn't keep sending clips."""
+        ear, now = self.ear, time.monotonic()
+        if now - self.wondered < 600 or ear.music or not ear.perhaps or not self.allowed:
+            return
+        self.wondered = now
+
+        def then(answer):
+            if not isinstance(answer, Exception) and answer.get("song") and self.ear.ago and not self.ear.music:
+                self.order("known")
+        self.work(lambda: self.identify(7), then)
+
+    def side_over(self):
+        """The record stopped. If that's where a side ends, say what's next; after the last one, it blows away."""
+        f = self.follow
+        if not f or not f.album or not f.song or self.asking:
+            return
+        at, length, side = f.position(), f.song.get("seconds"), self.sides.read()
+        if at is None or not length or length - at > 25:  # someone took the needle off
+            return
+        if not f.next_track() and f.track_of(f.song):
+            self.order("leave")
+        elif side and side[0] in SIDES[:-1]:
+            self.tip(f"Side {side[0]} is over   ·   {SIDES[SIDES.index(side[0]) + 1]} is next", 75)
+            self.side_told = True
+
     def start_naming(self):
         self.follow, self.record, self.lines, self.line = None, None, [], None
         self.plays.clear()
@@ -406,6 +436,8 @@ class App:
     def begin_song(self):
         self.song_at, self.recalled = time.monotonic(), -1e9
         f = self.follow
+        if f.verified:
+            self.order("known")  # whatever it sounds like
         self.sides.track(f.album, f.index, f.position(), time.monotonic())
         self.lines, self.video = [], video_of(f.song)
         album, song = f.album, f.song
@@ -470,6 +502,10 @@ class App:
             elif answer and cover == self.wearing and self.settings.get("depth", True):
                 self.order(f"depth {answer}")
         self.work(job, then)
+
+    def flip_careful(self, by):
+        self.settings.set("careful", not self.settings.get("careful", True))
+        self.order(f"careful {int(self.settings.get('careful'))}")
 
     def flip_chill(self, by):
         self.settings.set("chill", not self.settings.get("chill"))
@@ -715,6 +751,7 @@ class App:
             rows.append(("Now playing", "Making a 3D object" if busy else "Make 3D object", None, None, (lambda by: None) if busy else self.pick_object))
         return [*rows,
             ("Listening", "Name my records", None, bool(self.allowed), lambda by: self.allow(not self.allowed)),
+            ("Listening", "Only move to music", None, self.settings.get("careful", True), self.flip_careful),
             ("Listening", "Listening history", None, self.settings.get("history", False), flip("history", False)),
             ("Listening", "Reconnect microphone", None, None, lambda by: (self.order("mic"), self.tip("Reconnecting the microphone", 2.5))),
             ("System", "Idle", self.choice("Idle"), None, step("Idle")),
@@ -974,7 +1011,8 @@ class App:
         elif kind == "native":
             said = rest[0]
             if "ear" in said:
-                music, self.ear.gaps, self.ear.db, self.ear.floor = said["ear"]
+                music, self.ear.gaps, self.ear.db, self.ear.floor, *more = said["ear"]
+                self.ear.ago, self.ear.perhaps = (*more, 0, 0)[:2]
                 self.ear.music = bool(music)
             elif "stat" in said:
                 self.stat, self.stat_at = said, time.monotonic()
@@ -1005,18 +1043,24 @@ class App:
             self.was_music = ear.music
             if ear.music:
                 self.record, self.song_at = None, now
+                self.order(f"gather {int(bool(self.allowed) and not self.naming_problem)}")
+                if self.side_told:
+                    self.side_told = False
+                    self.tip("", 0)
                 if self.allowed is None:
                     self.asking = True
                     self.tip("Name your records? Short clips go to Shazam and are never kept.   OK: yes   Back: no", 1e6)
             else:
                 f = self.follow
                 at, length = (f.position(), (f.song or {}).get("seconds")) if f else (None, None)
+                self.side_over()
                 self.sides.stop(length - at if length and at is not None else None, now)
                 self.quiet_since, self.lines, self.video = now, [], None
                 self.settings.set("room", round(ear.floor, 1))
                 if self.asking:
                     self.asking = False
                     self.tip("", 0)
+        self.ask_if_music()
         if self.follow:
             self.follow.tick()
             if self.settings.get("history", False):

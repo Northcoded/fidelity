@@ -18,7 +18,7 @@ inline double near(double dt, double speed) { return 1 - std::exp(-dt * speed); 
 struct Rise {
     double lift = 0.5, surge = 0;
     void hear(const Listener& l, double dt) {
-        if (!l.music || !std::isfinite(l.db)) known = 0, heard = false;
+        if (!l.heard() || !std::isfinite(l.db)) known = 0, heard = false;
         else {
             if (!heard) loud = usual = l.db, heard = true;
             known += dt;
@@ -52,12 +52,18 @@ struct Music {
     bool gentle = false; // about half the speed, and no jumping on the beat
 
     void listen(const std::vector<float>& sound, const Listener& l) {
-        drop.hear(sound.data(), sound.size(), 48000, l.music, chill);
+        drop.hear(sound.data(), sound.size(), 48000, l.heard(), chill);
         if (drop.landed) song.surge = 1;
     }
     // real is the time since the last picture. Leaves the time in our own beats in dt.
     void hear(const Listener& l, double real) {
         dt = std::min(0.05, real) * tempo(l) * (gentle ? 0.45 : 1);
+        // Between two songs the picture breathes out, and the next one wakes it.
+        const bool on = l.heard();
+        if (on && hush > 0.5 && been) song.surge = std::max(song.surge, 0.6);
+        been = been || on, playing = on;
+        hush += ((on || !been ? 0 : 1) - hush) * near(real, on ? 3 : 0.6);
+        dt *= 1 - 0.75 * hush;
         Envelope e = l.env(0);
         song.hear(l, real);
         double all = 0.45 + 0.85 * song.lift;
@@ -65,9 +71,9 @@ struct Music {
         kick = clamp(drum(e.kick) * all + song.surge * 0.5);
         voice += (clamp((e.horn - voiceAt * 0.72) * 2.1) - voice) * near(real, 9);
         keys = e.pad * 0.6;
-        double low = std::max(parts.bass * 0.9 * l.active, e.kick * 0.5);
+        double low = std::max(parts.bass * 0.9 * l.active * l.open, e.kick * 0.5);
         bass += (low - bass) * near(real, low > bass ? 16 : 3.5);
-        kickHit = parts.kickHit * l.active, snareHit = parts.snareHit * l.active;
+        kickHit = parts.kickHit * l.active * l.open, snareHit = parts.snareHit * l.active * l.open;
         std::array<float, PAST> lane;
         for (int i = 0; i < PAST; i++) {
             Envelope p = l.env(i * 0.0136);
@@ -88,7 +94,10 @@ struct Music {
         punch += ((kick > 0.8 ? 1 : 0) - punch) * near(dt, kick > 0.8 ? 30 : 5);
     }
 
+    bool playing = true;
+    double hush = 0; // 1 when it has been quiet for a while
 private:
+    bool been = false;
     double voiceAt = 0.4;
     static double drum(double k) { return between(k, 0.42, 0.95); }
     static double tempo(const Listener& l) {

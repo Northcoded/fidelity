@@ -31,8 +31,8 @@ public:
         Envelope e = l.env(0);
         bass = ease(bass, e.kick, dt, e.kick > bass ? 0.05 : 0.35);
         tune = ease(tune, e.horn, dt, 0.4);
-        lamp = ease(lamp, l.music ? 1 : 0.3, dt, 1.2);
-        flow += dt * (l.music ? 0.35 + 0.5 * tune + 0.35 * bass + 2.2 * drop.fall - 0.25 * drop.coming : 0.12);
+        lamp = ease(lamp, l.heard() ? 1 : 0.3, dt, 1.2);
+        flow += dt * (l.heard() ? 0.35 + 0.5 * tune + 0.35 * bass + 2.2 * drop.fall - 0.25 * drop.coming : 0.12);
         glBindFramebuffer(GL_FRAMEBUFFER, to.frame);
         glViewport(0, 0, to.w, to.h);
         glDisable(GL_DEPTH_TEST);
