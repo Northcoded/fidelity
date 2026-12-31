@@ -1,0 +1,18 @@
+name: Probe
+on:
+  push:
+    branches: [probe-screen]
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-22.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: |
+          uname -r; ls -l /dev/kvm /dev/dri 2>&1 || true
+          find /lib/modules/$(uname -r) -name '*vkms*' -o -name 'virtio-gpu*' -o -name 'udl*' -o -name 'evdi*' | head
+          grep -E "VKMS|CONFIG_DRM=|DRM_VIRTIO|DRM_BOCHS|DRM_SIMPLE" /boot/config-$(uname -r) || true
+          sudo modprobe vkms && ls /dev/dri || true
+          sudo apt-get update -qq; apt-cache search linux-modules | grep -E "azure|generic" | tail -12
