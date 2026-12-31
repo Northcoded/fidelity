@@ -5,7 +5,8 @@
 // It talks in lines of JSON on stdout: what it hears ("ear", ten times a second), keys, and how it's doing ("stat").
 // It takes orders on stdin, a line each:
 //   cover <file><tab><depth><tab><object>   depth <file>   object <file>   video <file><tab><seconds><tab><1 in the cover, 2 behind it>   at <seconds>
-//   preset <file>   visual <build|lamp|liquid|milk>   gentle <0|1>   gather <1: nobody knows yet what's on, 0: nobody will say>   leave   known   careful <0|1>   chill <0|1>   height <lines>   clip <seconds>   mic   measure <name> <seconds>   quit
+//   preset <file>   visual <build|lamp|liquid|milk>   gentle <0|1>   gather <1: nobody knows yet what's on, 0: nobody will say>   leave   known   careful <0|1>   chill <0|1>   delay <milliseconds>   claps <0|1>   height <lines>   clip <seconds>   mic   measure <name> <seconds>   quit
+//   songs <folder, or nothing>   learn <name><tab><when it began><tab><from><tab><until>   forget <name>
 // and those of overlay.h, whose parts have tabs between them.
 // Nothing it hears is written to disk. A clip goes to whoever started it, down the pipe, and only when asked for.
 //
@@ -16,10 +17,12 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_FAILURE_USERMSG
 #include "build.h"
+#include "clap.h"
 #include "lamp.h"
 #include "liquid.h"
 #include "melt.h"
 #include "milk.h"
+#include "recall.h"
 #include "sure.h"
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "overlay.h"
@@ -114,11 +117,14 @@ public:
     }
     bool lost() const { return !id || seconds() - last > 5; }
     void close() { if (id) SDL_CloseAudioDevice(id); id = 0; }
-    void feed(Listener& l, Parts& p, std::vector<float>& sounds) {
+    // Gives what was heard since the last time, and when the last of it was.
+    double feed(Listener& l, Parts& p, std::vector<float>& sounds) {
         std::vector<float> take;
-        { std::lock_guard hold(lock); take.swap(fresh); p.copy(parts), parts.taken(); }
+        double end;
+        { std::lock_guard hold(lock); end = last, take.swap(fresh); p.copy(parts), parts.taken(); }
         l.push(take.data(), take.size());
         sounds = std::move(take);
+        return end;
     }
     // Mono, 16 kHz, made louder: what naming a record needs. As base64, for the pipe.
     std::string clip(double length, double& from, double& lasts) {
@@ -244,6 +250,30 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (o.count("recall")) { // does it know this one? --recall folder, and to learn it first: --learn name
+            auto sound = readWav(o["wav"]);
+            Recall recall;
+            recall.open(o["recall"]), recall.ready(true);
+            for (size_t i = 0; i + 800 <= sound.size(); i += 800) {
+                const double at = 1000 + double(i + 800) / 48000;
+                recall.push(&sound[i], 800, at);
+                if (o.count("learn") || i / 800 % 15) continue;
+                auto k = recall.best();
+                std::printf("{\"at\":%.2f,\"song\":%s,\"place\":%.2f,\"score\":%d,\"next\":%d,\"sure\":%s}\n", at - 1000, quote(recall.name(k)).c_str(), at - k.began, k.score, k.next, Recall::sure(k) ? "true" : "false");
+            }
+            if (o.count("learn")) std::printf("%d\n", recall.learn(o["learn"], 1000 - number("from", 0), 0, 1e9));
+            return 0;
+        }
+
+        if (o.count("clapping")) { // how late were these claps? The ring began to close at the start of the sound
+            auto sound = readWav(o["wav"]);
+            Claps claps;
+            claps.begin(0);
+            for (size_t i = 0; i + 800 <= sound.size() && claps.on; i += 800) claps.push(&sound[i], 800, double(i + 800) / 48000);
+            std::printf("{\"done\":%s,\"count\":%d,\"delay\":%.1f,\"spread\":%.1f}\n", !claps.on && !claps.failed ? "true" : "false", claps.count(), claps.delay * 1000, claps.spread * 1000);
+            return 0;
+        }
+
         if (o.count("drops")) { // and for the bass going and coming back
             auto sound = readWav(o["wav"]);
             Music music;
@@ -251,6 +281,18 @@ int main(int argc, char** argv) {
                 listener.push(&sound[i], 800);
                 music.listen({&sound[i], &sound[i] + 800}, listener);
                 std::printf("{\"at\":%.3f,\"coming\":%.3f,\"landed\":%s}\n", double(i) / 48000, music.drop.coming, music.drop.landed ? "true" : "false");
+            }
+            return 0;
+        }
+
+        if (o.count("lead")) { // does it know the next drum? What it shows, and what it heard
+            auto sound = readWav(o["wav"]);
+            Music music;
+            music.lead = number("lead", 0.1);
+            for (size_t i = 0; i + 800 <= sound.size(); i += 800) {
+                listener.push(&sound[i], 800);
+                music.hear(listener, 1 / 60.0);
+                std::printf("[%.3f,%.4f,%.4f,%.2f]\n", double(i) / 48000, listener.env(0).kick, music.told, music.trust);
             }
             return 0;
         }
@@ -417,6 +459,10 @@ int main(int argc, char** argv) {
         std::printf("{\"ready\":true,\"chip\":%s,\"driver\":%s,\"mic\":%s,\"hz\":%.0f}\n", quote(chip ? chip : "").c_str(), quote(SDL_GetCurrentVideoDriver()).c_str(), quote(mic.name).c_str(), hz);
         std::fflush(stdout);
 
+        Recall recall;
+        Claps claps;
+        int gapsWere = 0;
+        double asked = 0;
         Sure sure;
         bool careful = true; // it waits until it's sure that it's music
         double sounding = 0; // when the sound began
@@ -469,6 +515,11 @@ int main(int argc, char** argv) {
                 else if (what == "leave") build.leave();
                 else if (what == "careful") careful = rest != "0";
                 else if (what == "known") sure.told(); // it was recognised, so it is music
+                else if (what == "delay") music.lead = overlay.lead = std::max(0.0, std::atof(rest.c_str()) / 1000);
+                else if (what == "claps") { if (rest == "1") claps.begin(last); else claps.stop(); }
+                else if (what == "songs") { if (rest.empty()) recall.close(); else recall.open(rest); }
+                else if (what == "forget") recall.forget(rest);
+                else if (what == "learn") { auto p = split(rest, '\t'); if (p.size() == 4) recall.learn(p[0], std::atof(p[1].c_str()), std::atof(p[2].c_str()), std::atof(p[3].c_str())); }
                 else if (what == "chill") music.chill = rest == "1";
                 else if (what == "mic") mic.close(), mic.open(o.count("mic") ? o["mic"] : "");
                 else if (what == "visual") change(rest);
@@ -504,7 +555,23 @@ int main(int argc, char** argv) {
                 mic.open(o.count("mic") ? o["mic"] : "");
                 if (mic.name != was) std::printf("{\"mic\":%s}\n", quote(mic.name).c_str()), std::fflush(stdout);
             }
-            mic.feed(listener, music.parts, sounds);
+            const double heardAt = mic.feed(listener, music.parts, sounds);
+            if (claps.on) {
+                claps.push(sounds.data(), sounds.size(), heardAt);
+                if (!claps.on) std::printf("{\"claps\":%s,\"delay\":%.0f,\"spread\":%.0f}\n", claps.failed ? "false" : "true", claps.delay * 1000, claps.spread * 1000), std::fflush(stdout);
+            }
+            overlay.claps = {claps.on, claps.on ? claps.phase(now) : overlay.claps.phase, claps.count(), Claps::ENOUGH};
+            if (listener.gaps != gapsWere) gapsWere = listener.gaps, recall.afresh();
+            recall.push(sounds.data(), sounds.size(), heardAt);
+            if (now - asked > 0.4 && recall.ready()) {
+                asked = now;
+                if (auto k = recall.best(); listener.music && Recall::sure(k)) {
+                    sure.told(); // it knows this one, so it's music
+                    std::string places;
+                    for (double p : k.places) places += (places.empty() ? "" : ",") + std::to_string(p);
+                    std::printf("{\"knows\":%s,\"began\":%.3f,\"places\":[%s],\"score\":%d}\n", quote(recall.name(k)).c_str(), k.began, places.c_str(), k.score), std::fflush(stdout);
+                }
+            }
             video.tick(now, real);
             sure.push(sounds.data(), sounds.size());
             if (!listener.music) sounding = 0;

@@ -57,14 +57,15 @@ class Follow:
     """listener has music, gaps, db and floor. work(job, then) does a job elsewhere and gives then() what came of it, or the
     exception, back on this thread. The jobs are identify(seconds) and album_for(song, heard, wrong)."""
 
-    def __init__(self, listener, now, work, identify, album_for, on_album, on_track, on_soon=lambda s: None, expect=lambda s, h: None, confirm=lambda s: None):
+    def __init__(self, listener, now, work, identify, album_for, on_album, on_track, on_soon=lambda s: None, expect=lambda s, h: None, confirm=lambda s: None, learn=lambda *a: None):
         self.listener, self.now, self.work, self.identify, self.album_for = listener, now, work, identify, album_for
-        self.on_album, self.on_track, self.on_soon, self.expect, self.confirm = on_album, on_track, on_soon, expect, confirm
+        self.on_album, self.on_track, self.on_soon, self.expect, self.confirm, self.learn = on_album, on_track, on_soon, expect, confirm, learn
         self.album = self.song = self.candidate = self.checked = self.previous = None
         self.others, self.heard, self.guessed = [], [], False
         self.sequence, self.last_request, self.took, self.started, self.next = 0, -NEVER, 0, 0, NEVER
         self.misses = self.failures = self.gaps = self.visit = 0
         self.busy, self.problem, self.was_music = False, "", False
+        self.rest = None  # of the song before, if the next one turns out to be the one that was expected
 
     def track_of(self, s):
         for t in self.album["tracks"] if self.album else []:
@@ -100,6 +101,12 @@ class Follow:
 
     def settle(self, clip, occurrence):
         found, track = clip["found"], self.track_of(clip["found"])
+        if anchor(clip) is not None and not clip.get("known"):
+            # It was this song all along: since the last time it was checked, or since it began.
+            self.learn(found, anchor(clip), max(self.started, anchor(clip), occurrence["at"] if occurrence else 0), clip["end"])
+            if self.rest and self.rest[0] == (track or found)["title"]:
+                self.learn(*self.rest[1:])
+            self.rest = None
         self.song = {**found, "title": (track or found)["title"] or found["title"], "seconds": (track or {}).get("seconds") or 0, "began": anchor(clip), "guess": False}
         if not same(self.heard[-1] if self.heard else None, self.song):
             self.heard = [*self.heard, {"title": self.song["title"], "artist": self.song["artist"]}][-12:]
@@ -195,9 +202,51 @@ class Follow:
             self.on_track(self.song)
         self.soon()
 
+    def ended(self):
+        """It stopped where it should, so what was heard since the last check was the rest of it."""
+        c = self.checked
+        if c and c["began"] is not None and not c["clip"].get("known") and abs(self.ends() - self.now()) < CLOSE:
+            self.learn(c["clip"]["found"], c["began"], c["at"], min(self.now(), self.ends()))
+
+    def recall(self, found, album, places):
+        """Not in names.js: this song is known here already, and it's playing for sure. It began at one of those moments:
+        some songs repeat themselves exactly."""
+        now = self.now()
+        places = [p for p in places if p <= now]
+        if not self.was_music or not places:
+            return
+        here = self.song and self.song.get("began") is not None and same(self.song, {**found, "title": (self.track_of(found) or found)["title"]})
+        began = min(places, key=lambda p: abs(p - self.song["began"])) if here else max(places)
+        if here and self.checked and abs(began - self.song["began"]) > 3:
+            return  # nobody moved the needle, so this is only something that comes back
+        left = self.previous and self.previous["song"]
+        if self.song and self.song["guess"] and now - self.started < 9 and same_recording(left, found) and not same(self.song, found):
+            return  # the last seconds of the song before
+        if self.song and not self.song["guess"] and same_recording(self.checked and self.checked["clip"]["found"], found) and abs(self.song["began"] - began) < 0.12:
+            began = self.song["began"]  # it only wavers
+        at = max(began, now - 4)
+        clip = {"found": {**found, "offset": at - began}, "at": at, "end": now, "known": True}
+        before, title = self.album and self.album["id"], self.song and self.song["title"]
+        again = self.previous if self.previous and continuous(self.previous["clip"], clip) else None
+        if not self.track_of(found):
+            self.album, self.others, self.guessed = album, [], False
+        self.visit += 1  # whatever was asked, the answer is here
+        self.busy = False
+        self.settle(clip, again)
+        self.later(min(20, self.next - now))  # a part of it that isn't known yet: ask, and learn it
+        if before != self.album["id"]:
+            self.took = now - self.started
+            self.on_album(self.album, self.song)
+        elif title != self.song["title"]:
+            self.on_track(self.song)
+        else:
+            return
+        self.soon()
+
     def tick(self):
         ear = self.listener
         if ear.music != self.was_music:
+            self.ended()
             self.was_music = ear.music
             self.visit += 1
             self.busy, self.guessed, self.problem = False, False, ""
@@ -213,6 +262,7 @@ class Follow:
         if ear.gaps != self.gaps:
             self.gaps = ear.gaps
             if self.was_music:
+                self.ended()
                 self.visit += 1
                 self.busy, self.candidate, self.checked, self.started = False, None, None, self.now()
                 self.next = max(self.started + FIRST, self.last_request + AGAIN)
@@ -226,6 +276,8 @@ class Follow:
                         self.song["began"] = self.now()
         silent = ear.db < ear.floor + 6
         if self.was_music and self.now() > self.ends() + 1 and not silent and not self.song.get("longer") and self.next_track():
+            c = self.checked
+            self.rest = (self.next_track()["title"], c["clip"]["found"], c["began"], c["at"], self.ends() - 2) if c and c["began"] is not None else None
             self.turn_to(self.next_track(), self.ends())
         if self.was_music and not silent and not self.busy and self.now() >= self.next:
             self.ask()
