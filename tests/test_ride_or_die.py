@@ -59,7 +59,7 @@ class RideOrDie(unittest.TestCase):
     def release(self, name):
         folder = self.releases / name
         (folder / "native").mkdir(parents=True)
-        for file in ("app.py", "depth.py", "follow.py", "object.py", "objects.py", "qr.py"):
+        for file in ("app.py", "depth.py", "follow.py", "known.py", "object.py", "objects.py", "qr.py", "suits.py"):
             shutil.copy(ROOT / "native" / file, folder / "native")
         (folder / "native/fidelity-native").write_text(DRAWING.replace("{python}", sys.executable))
         (folder / "native/fidelity-native").chmod(0o755)
