@@ -33,6 +33,8 @@ import depth  # noqa: E402
 import objects  # noqa: E402
 import qr  # noqa: E402
 from follow import Follow, plain  # noqa: E402
+from known import Known  # noqa: E402
+from suits import suits  # noqa: E402
 
 STATE = Path(os.environ.get("FIDELITY_STATE", Path.home() / ".local/share/fidelity/state"))
 COVERS = Path(os.environ.get("FIDELITY_COVERS", Path.home() / "fidelity-covers"))
@@ -270,6 +272,9 @@ class App:
         self.wearing, self.depth_busy, self.depth_problem = None, threading.Lock(), ""
         self.video, self.playing, self.video_at = None, None, 0
         self.maker_at, self.making, self.sure_until = time.monotonic() + 90, {}, 0
+        self.known, self.knows = Known(STATE / "known"), None
+        self.mine, self.suited, self.shown, self.no_milk = False, None, [], False  # mine: someone picked the visual, for this record
+        self.clapping = False
         self.preset, self.preset_at, self.been, self.presets, self.misses = None, 0, [], None, 0
 
     # ---------- the drawing program
@@ -313,6 +318,9 @@ class App:
         self.order(f"gentle {int(self.choice('Motion') == 'Gentle')}")
         self.order(f"chill {int(bool(self.settings.get('chill')))}")
         self.order(f"careful {int(self.settings.get('careful', True))}")
+        self.order(f"delay {self.settings.get('delay', 0)}")
+        self.clapping = False
+        self.open_known()
         self.playing = self.preset = None
         if milk:
             self.change_preset()
@@ -393,6 +401,40 @@ class App:
                 self.order("known")
         self.work(lambda: self.identify(7), then)
 
+    def open_known(self):
+        on = self.settings.get("remember", True)
+        self.order("songs", self.known.folder) if on else self.order("songs ")
+
+    def learn(self, found, began, since, until):
+        """This was playing between those moments, for sure. So next time it's known right away."""
+        f = self.follow
+
+        def later():  # the album is only there once the song is settled
+            if self.settings.get("remember", True) and f is self.follow and f.album and f.track_of(found):
+                for gone in self.known.learn(found, f.album, self.stat.get("bpm")):
+                    self.order("forget", gone)
+                self.order("learn", self.known.name(found), f"{began:.3f}", f"{since:.3f}", f"{until:.3f}")
+        if f and f.album and f.track_of(found):
+            later()
+        else:
+            self.inbox.put(("then", lambda _: later(), None))
+
+    def recall(self):
+        knows, self.knows = self.knows, None
+        if knows and self.follow and self.settings.get("remember", True) and time.monotonic() - knows[2] < 1.2 and (song := self.known.of(knows[0])):
+            self.known.heard(knows[0])
+            self.follow.recall(*song, knows[1])
+
+    def suit(self):
+        """Picks a visual that goes with this song. The first of a record is its cover, and so is one with an object or a video."""
+        f = self.follow
+        if not self.settings.get("auto", True) or self.mine or self.menu or not f or not f.song or self.suited == f.song["title"]:
+            return
+        first, self.suited = self.suited is None, f.song["title"]
+        which = "build" if first or self.video or object_of(self.record) else suits(f.song, (f.album or {}).get("genre"), self.known.bpm(f.song), self.shown, ("milk",) if self.no_milk else ())
+        self.shown = [which, *self.shown][:3]
+        self.put(next(v for v in VISUALS if v[2] == which))
+
     def side_over(self):
         """The record stopped. If that's where a side ends, say what's next; after the last one, it blows away."""
         f = self.follow
@@ -419,7 +461,7 @@ class App:
             self.on_album, self.on_track,
             on_soon=lambda song: quietly(lambda a=self.follow.album: self.fetch_lyrics(a, song)),
             expect=lambda song, heard: quietly(lambda: ask("/api/album", {"song": song, "heard": heard, "maybe": True})),
-            confirm=lambda song: quietly(lambda: ask("/api/confirmed", {"song": song})))  # fmt: skip
+            confirm=lambda song: quietly(lambda: ask("/api/confirmed", {"song": song})), learn=self.learn)  # fmt: skip
 
     def on_album(self, album, song):
         self.record = {**album, "track": song["title"]}
@@ -439,6 +481,7 @@ class App:
             self.order("known")  # whatever it sounds like
         self.sides.track(f.album, f.index, f.position(), time.monotonic())
         self.lines, self.video = [], video_of(f.song)
+        self.suit()
         album, song = f.album, f.song
 
         def sing(answer):
@@ -501,6 +544,36 @@ class App:
             elif answer and cover == self.wearing and self.settings.get("depth", True):
                 self.order(f"depth {answer}")
         self.work(job, then)
+
+    def flip_auto(self, by):
+        self.settings.set("auto", not self.settings.get("auto", True))
+        self.mine = False
+
+    def flip_remember(self, by):
+        self.settings.set("remember", not self.settings.get("remember", True))
+        self.open_known()
+
+    def move_delay(self, by=0, to=None):
+        self.settings.set("delay", max(0, min(500, self.settings.get("delay", 0) + by * 10 if to is None else to)))
+        self.order(f"delay {self.settings.get('delay')}")
+        self.video_at = 0
+
+    def clap(self):
+        """The TV shows a ring, you clap along, and the microphone hears how late that is."""
+        if self.ear.music:
+            return self.tip("Lift the needle first: it has to hear you clap.", 5)
+        self.open_menu(False)
+        self.clapping = True
+        self.order("claps 1")
+
+    def clapped(self, said):
+        if not self.clapping:
+            return
+        self.clapping, self.awake = False, time.monotonic() + 15
+        if not said["claps"]:
+            return self.tip("Couldn’t hear a steady clap. Try it closer to the microphone.", 7)
+        self.move_delay(to=round(said["delay"]))
+        self.tip(f"Your TV is {self.settings.get('delay')} ms behind. Beats and lyrics now make up for that.", 7)
 
     def flip_careful(self, by):
         self.settings.set("careful", not self.settings.get("careful", True))
@@ -593,7 +666,7 @@ class App:
             self.video = None
             return self.tip("Your videos need ffmpeg:  sudo apt install ffmpeg", 10)
         if on:
-            at += self.settings.get("video timing", {}).get(self.video_key(), 0)
+            at += self.settings.get("video timing", {}).get(self.video_key(), 0) + self.settings.get("delay", 0) / 1000
         wanted = (self.video, place) if on else None
         if wanted != self.playing:
             self.playing, self.video_at = wanted, now
@@ -651,8 +724,8 @@ class App:
         self.settings.set("bad presets", [*self.settings.get("bad presets", []), self.preset][-200:])
         if "preset" in said["why"] and self.misses < 8:
             return self.change_preset()
-        self.misses = 0
-        self.choose(VISUALS[0])
+        self.misses, self.no_milk = 0, True
+        self.put(VISUALS[0])
         self.tip(f"projectM isn’t working here: {said['why']}", 6)
 
     def change_album(self, by, pick=None):
@@ -675,6 +748,7 @@ class App:
                 self.tip(answer if isinstance(answer, str) else f"Couldn’t change the album: {answer}")
             elif answer and self.follow is f and f.album is album and f.song and f.song["title"] == song["title"]:
                 f.correct(*answer)
+                self.known.belongs(f.checked["clip"]["found"] if f.checked else f.song, answer[0])
                 self.on_album(answer[0], f.song)
         self.work(job, then)
 
@@ -706,13 +780,20 @@ class App:
         return next((v for v in VISUALS if v[0] == self.settings.get("visual")), VISUALS[0])
 
     def choose(self, which):
+        """Someone wants this one. It stays until the record is over, even if Fidelity picks them."""
+        self.mine = True
+        self.put(which)
+        self.tip(which[1], 1.8)
+
+    def put(self, which):
+        if which == self.visual and self.sent.get("visual", (which[2],)) == (which[2],):
+            return
         self.settings.set("visual", which[0])
         if which[2] == "milk":
             self.change_preset()  # it comes on with it
         else:
             self.preset = None
             self.show("visual", which[2])
-        self.tip(which[1], 1.8)
 
     def rows(self):
         def flip(key, usual):
@@ -734,6 +815,7 @@ class App:
         rows = [
             ("", "Visual", self.visual[1], None, lambda by: self.choose(VISUALS[(at + by) % len(VISUALS)])),
             *([("", "Preset", self.preset_name if self.preset is not None else "Loading", None, self.change_preset)] if self.visual[2] == "milk" else []),
+            ("", "Pick for me", None, self.settings.get("auto", True), self.flip_auto),
             ("", "Lyrics", None, self.settings.get("lyrics", True), flip("lyrics", True)),
             ("", "Info card", self.choice("Now playing"), None, step("Now playing")),
         ]
@@ -758,8 +840,11 @@ class App:
             (more, "Your videos", self.choice("Videos"), None, step("Videos")),
             (more, "Name my records", None, bool(self.allowed), lambda by: self.allow(not self.allowed)),
             (more, "Only move to music", None, self.settings.get("careful", True), self.flip_careful),
+            (more, "Know my records", None, self.settings.get("remember", True), self.flip_remember),
             (more, "Listening history", None, self.settings.get("history", False), flip("history", False)),
             (more, "When it's quiet", self.choice("Idle"), None, step("Idle")),
+            (more, "TV timing", f"{self.settings.get('delay', 0)} ms", None, self.move_delay),
+            (more, "Set timing by clapping", None, None, lambda by: self.clap()),
             (more, "Reconnect microphone", None, None, lambda by: (self.order("mic"), self.tip("Reconnecting the microphone", 2.5))),
             (more, "Details", None, self.settings.get("details", False), flip("details", False)),
             *([] if RELEASE else [(more, "Web version", None, None, lambda by: setattr(self, "quit", True))]),
@@ -831,6 +916,9 @@ class App:
         idle, self.awake = self.idle(), now + 15
         if idle:
             return  # the first press only wakes it
+        if self.clapping:
+            self.clapping = False
+            return self.order("claps 0")
         if self.code_until:
             return self.hide_code()
         if self.menu and key not in ("info", "lyrics"):
@@ -889,7 +977,7 @@ class App:
         return {"Minimal": False, "Periodic": age % 120 < 15}.get(mode, age < 60)
 
     def idle(self):
-        return not self.ear.music and self.choice("Idle") != "Visual" and time.monotonic() > max(self.quiet_since + 90, self.awake) and not self.menu and not self.code_until
+        return not self.ear.music and self.choice("Idle") != "Visual" and time.monotonic() > max(self.quiet_since + 90, self.awake) and not self.menu and not self.code_until and not self.clapping
 
     def side(self):
         s = self.sides.read()
@@ -920,7 +1008,7 @@ class App:
             self.show("details", "\x1f".join(filter(None, [
                 "Quiet" if not self.ear.music else f"{s.get('bpm'):.0f} BPM" if s.get("bpm") else "Music", self.mic[:44], f"Sound {self.ear.db:.0f} dB, room {self.ear.floor:.0f} dB",
                 f"{s.get('fps', 0):.0f} fps, {s.get('height', 0)}p, {s.get('cost_p95', 0):.1f} ms", (f.state if f else self.naming_problem or "Not naming records")[:60],
-                f"Named in {f.took:.0f} s" if f and f.album and f.took else "", "Native"])))  # fmt: skip
+                f"{len(self.known.songs)} songs known", f"Named in {f.took:.0f} s" if f and f.album and f.took else "", "Native"])))  # fmt: skip
         else:
             self.show("details", "")
         self.draw_menu()
@@ -1016,6 +1104,10 @@ class App:
                 self.keep_speed()
             elif "key" in said:
                 self.press(said["key"])
+            elif "knows" in said:
+                self.knows = (said["knows"], said.get("places") or [said["began"]], time.monotonic())
+            elif "claps" in said:
+                self.clapped(said)
             elif "accent" in said:
                 self.look = said
             elif "preset" in said:
@@ -1040,7 +1132,10 @@ class App:
             self.was_music = ear.music
             if ear.music:
                 self.record, self.song_at = None, now
-                self.order(f"gather {int(bool(self.allowed) and not self.naming_problem)}")
+                self.mine, self.suited, self.shown = False, None, []
+                if self.settings.get("auto", True):
+                    self.put(VISUALS[0])  # a record begins with its cover
+                self.order(f"gather {int(bool(self.allowed) and (not self.naming_problem or bool(self.known.songs)))}")
                 if self.side_told:
                     self.side_told = False
                     self.tip("", 0)
@@ -1060,6 +1155,7 @@ class App:
         self.ask_if_music()
         if self.follow:
             self.follow.tick()
+            self.recall()
             if self.settings.get("history", False):
                 self.plays.tick(now, self.follow.verified, self.follow.album, ear.music and ear.db >= ear.floor + 6)
 
@@ -1084,7 +1180,7 @@ class App:
             say("It has been fine for ten minutes. Back to normal.")
             self.safe, self.crashes = 0, []
             self.sent.pop("visual", None)
-            self.choose(self.visual)
+            self.put(self.visual)
         if RELEASE and dark():
             self.dark_since = self.dark_since or now
             if now - self.dark_since > 10:  # not when it only changes inputs

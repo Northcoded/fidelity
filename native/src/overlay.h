@@ -287,7 +287,7 @@ class Overlay {
     double ahead = 0, off_ = 0, roll = -1, rolling = 0, sheet = 0, floor_ = 700, laidAt = 0;
     bool cardOn = false, menuOn = false, codeOn = false, tipOn = false, idleOn = false;
     double tipUntil = 0;
-    Fade cardF, sungF, asideF, menuF, codeF, tipF, idleF, detailF;
+    Fade cardF, sungF, asideF, clapF, menuF, codeF, tipF, idleF, detailF;
     std::string tip, codeText, menuTitle, menuCaption, footLeft, footRight, clock, details;
     double tall = 0, mark = 0;
     std::vector<Row> rows;
@@ -297,6 +297,8 @@ class Overlay {
 
 public:
     bool idle() const { return idleF.v >= 1; }
+    double lead = 0; // how late the TV is, in seconds
+    struct { bool on = false; double phase = 0; int count = 0, of = 12; } claps;
     double aside() const { return asideF.eased(); } // how far the cover makes room for the words
 
     Overlay(const std::string& folder) {
@@ -397,6 +399,7 @@ public:
             glass(1880 - w - 48, 40, w + 48, l.size() * 36.0 + 32, 10);
             for (size_t i = 0; i < l.size(); i++) text(i ? TEXT : STRONG, 26, l[i], 1856, 54 + i * 36.0, i ? soft : ivory, 1);
         }
+        if (clapF.to(claps.on, dt, 0.4, 0.3)) drawClaps();
         if (codeF.to(codeOn, dt)) drawCode();
         if (menuF.to(menuOn, dt, 0.18, 0.15)) drawMenu(dt);
         if (tipF.to(tipOn && now < tipUntil, dt)) {
@@ -452,7 +455,7 @@ private:
     static constexpr double SIDE = 1136;
     void drawSung(double now, double dt, bool bare) {
         off_ += (ahead - off_) * near(dt, 2);
-        const double at = now + off_ + 0.25; // it takes a moment to get there
+        const double at = now + off_ + 0.25 + lead; // it takes a moment to get there
         const size_t n = verses.size();
         long here = -1;
         while (here + 1 < long(n) && verses[size_t(here + 1)].at <= at) here++;
@@ -574,6 +577,17 @@ private:
         text(TEXT, 24, footRight, X + w - 40, Y + tall - 48, dim, 1);
     }
 
+    // The ring closes on the beat, and then the middle lights up. Seeing it come makes it easy to clap along.
+    void drawClaps() {
+        fade = clapF.eased();
+        panel(-60, -60, 2040, 1200, 0, {0.02f, 0.02f, 0.018f, 0.93f});
+        const double p = claps.phase, flash = std::exp(-p * 6), r = 120 + 300 * (1 - p);
+        auto ring = [&](double size, Colour c, double line) { panel(960 - size, 440 - size, size * 2, size * 2, size, c, line); };
+        ring(r, with(ivory, 0.15 + 0.75 * p), 5);
+        ring(112, with(accent, 0.22 + 0.78 * flash), 0);
+        text(STRONG, 54, "Clap when the ring closes", 960, 856, ivory, 0.5);
+        for (int i = 0; i < claps.of; i++) panel(960 + (i - (claps.of - 1) / 2.0) * 34 - 8, 962, 16, 16, 8, i < claps.count ? accent : with(ivory, 0.22));
+    }
     void drawCode() {
         fade = codeF.eased();
         auto l = wrap(TEXT, 30, codeText, 552, 5);
