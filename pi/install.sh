@@ -12,7 +12,13 @@ main() {
 
   local missing=()
   command -v git >/dev/null || missing+=(git)
-  command -v chromium >/dev/null || command -v chromium-browser >/dev/null || missing+=(chromium)
+  if [ "$(uname -m)" = aarch64 ] && [ "$(getconf LONG_BIT)" = 64 ]; then # the native program, and your own videos
+    ldconfig -p | grep -q libGLESv2.so.2 || missing+=(libgles2)
+    ldconfig -p | grep -q libEGL.so.1 || missing+=(libegl1)
+    command -v ffmpeg >/dev/null || missing+=(ffmpeg)
+  else
+    command -v chromium >/dev/null || command -v chromium-browser >/dev/null || missing+=(chromium)
+  fi
   python3 -c "import ensurepip" 2>/dev/null || missing+=(python3-venv)
   if [ ${#missing[@]} -gt 0 ]; then
     echo "Installing ${missing[*]}..."
@@ -20,7 +26,7 @@ main() {
     sudo apt-get install -y "${missing[@]}"
   fi
 
-  # Let Fidelity's own page use the microphone without asking. No other site gets this.
+  # Where a browser shows it: let Fidelity's own page use the microphone without asking. No other site gets this.
   local policy='{ "AudioCaptureAllowedUrls": ["http://localhost:8080"] }'
   for dir in /etc/chromium/policies/managed /etc/chromium-browser/policies/managed; do
     sudo mkdir -p "$dir"
@@ -36,8 +42,11 @@ main() {
   git clone -q --depth 1 --branch "$branch" "$source" "$work/fidelity"
   python3 "$work/fidelity/pi/fidelity.py" install
 
+  systemctl --user stop fidelity-native.service 2>/dev/null || true # the native trial, if it's on
   if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && [ -z "${SSH_CONNECTION:-}" ]; then
     python3 "$HOME/.local/bin/fidelity" tv-start
+  elif systemctl --user show-environment | grep -qE '^(WAYLAND_DISPLAY|DISPLAY)='; then # over SSH, with the desktop running
+    python3 "$HOME/.local/bin/fidelity" restart
     echo "Fidelity is opening on the TV. From now on it starts with the Pi and updates itself."
   else
     echo "Restart the Pi to see it on the TV:  sudo reboot"

@@ -1,0 +1,1114 @@
+#!/usr/bin/env python3
+"""Native Fidelity: everything except the drawing and the listening, which fidelity-native does.
+
+  app.py --service  as the TV's own service: how pi/fidelity.py starts it
+  app.py            show it on the TV until Ctrl+C, and then put the service back
+  app.py --any      the same, on whatever computer this is
+  app.py speed      how smoothly it has been running, to read or to paste
+
+It follows the record, fetches its cover and lyrics, and minds the menu, the TV's remote and phones. All of that goes
+through Fidelity's own server, the same one the web version uses. The normal Fidelity comes back when this ends, however
+it ends.
+"""
+import base64
+import json
+import os
+import queue
+import random
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import depth  # noqa: E402
+import objects  # noqa: E402
+import qr  # noqa: E402
+from follow import Follow, plain  # noqa: E402
+
+STATE = Path(os.environ.get("FIDELITY_STATE", Path.home() / ".local/share/fidelity/state"))
+COVERS = Path(os.environ.get("FIDELITY_COVERS", Path.home() / "fidelity-covers"))
+VIDEOS = Path(os.environ.get("FIDELITY_VIDEOS", Path.home() / "fidelity-videos"))
+RELEASE = (HERE.parent / "VERSION").read_text().strip() if "--service" in sys.argv and (HERE.parent / "VERSION").is_file() else None  # part of an installed Fidelity, and not a trial
+SERVER = "http://127.0.0.1:" + os.environ.get("FIDELITY_PORT", "8080")
+TV = "fidelity-tv.service"
+VISUALS = (("living-build", "Your cover", "build"), ("lavalamp", "Lava lamp", "lamp"), ("liquid", "Liquid", "liquid"), ("projectm", "projectM", "milk"))  # what phones call it, its name, and what fidelity-native calls it
+CHOICES = {"Motion": ("Full", "Gentle"), "Now playing": ("Automatic", "Periodic", "Always", "Minimal"), "Idle": ("Clock", "Black", "Visual"), "Videos": ("In the cover", "Behind the cover", "Off")}
+SECTIONS = ("Visuals", "Now playing", "Listening", "System")
+SIDES = "ABCDEFGH"
+KEYS = ("up", "down", "left", "right", "ok", "back", "menu", "info", "lyrics")
+local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def installed():
+    """The version that should be on the TV: pi/fidelity.py points at it."""
+    try:
+        return (STATE.parent / "current/VERSION").read_text().strip()
+    except OSError:
+        return None
+
+
+def systemctl(*command):
+    return subprocess.run(["systemctl", "--user", *command], text=True, capture_output=True)
+
+
+def ask(path, body=None, seconds=12):
+    data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode()
+    try:
+        with local.open(urllib.request.Request(SERVER + path, data=data), timeout=seconds) as reply:
+            answer = json.load(reply)
+    except urllib.error.HTTPError as problem:
+        try:
+            answer = json.load(problem)
+        except ValueError:
+            raise OSError(f"The server said {problem.code}") from None
+    if isinstance(answer, dict) and answer.get("error"):
+        raise OSError(answer["error"])
+    return answer
+
+
+def load(path, usual):
+    try:
+        found = json.loads(path.read_text())
+        return found if isinstance(found, type(usual)) else usual
+    except (OSError, ValueError):
+        return usual
+
+
+def picture(address):
+    """The file behind an address like /art/1234.jpg, or None."""
+    path = urllib.parse.unquote(urllib.parse.urlsplit(address or "").path)
+    for start, folder in (("/art/", STATE / "library/art"), ("/covers/", COVERS)):
+        if path.startswith(start):
+            file = (folder / path[len(start):]).resolve()
+            if file.is_file() and file.is_relative_to(folder.resolve()) and file.suffix.lower() in (".jpg", ".jpeg", ".png"):
+                return file
+
+
+def last_cover():
+    """The record played last, or else any cover of yours. None if there are none: it never makes one up."""
+    for album in load(STATE / "library/albums.json", []):
+        if file := picture(album.get("cover")):
+            return file
+    return next((f for f in sorted(COVERS.glob("*")) if f.suffix.lower() in (".jpg", ".jpeg", ".png")), None) if COVERS.is_dir() else None
+
+
+def video_of(song):
+    """Your own video of a song: a file called "Artist - Title" in the folder fidelity-videos, or in a folder in it."""
+    if not song or not VIDEOS.is_dir():
+        return None
+    for file in sorted(VIDEOS.rglob("*")):
+        artist, dash, title = file.stem.partition(" - ")
+        if dash and file.suffix.lower() in (".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi") and plain(title) == plain(song["title"]) and plain(artist) == plain(song["artist"]):
+            return file
+
+
+def object_of(record):
+    """What's on the cover as a real thing, for the grains to build: "Artist - Album.shape" in fidelity-objects, made by objects.py."""
+    return objects.made(record) if record and record.get("album") and record.get("artist") else None
+
+
+def desktop():
+    """Where the TV's desktop is. From SSH that has to be looked up."""
+    env = dict(os.environ)
+    for line in systemctl("show-environment").stdout.splitlines():
+        key, _, value = line.partition("=")
+        if key in ("WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR"):
+            env.setdefault(key, value)
+    if env.get("WAYLAND_DISPLAY"):
+        env.setdefault("SDL_VIDEODRIVER", "wayland,x11")
+    return env if env.get("WAYLAND_DISPLAY") or env.get("DISPLAY") else None
+
+
+class Settings:
+    def __init__(self, path):
+        self.path, self.all = path, load(path, {})
+
+    def get(self, key, usual=None):
+        return self.all.get(key, usual)
+
+    def set(self, key, value):
+        self.all[key] = value
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fresh = self.path.with_suffix(".new")
+            fresh.write_text(json.dumps(self.all, indent=1))
+            fresh.replace(self.path)
+        except OSError as problem:
+            say(f"Couldn't save a setting: {problem}")
+
+
+class Ear:
+    music, gaps, db, floor = False, 0, -100.0, -55.0
+
+
+class Sides:
+    """Which side is on. Catalogues don't say, so it's worked out from where a record stops: app/js/sides.js."""
+
+    def __init__(self, settings):
+        self.settings, self.last, self.album, self.index, self.starts = settings, None, None, -1, {}
+
+    def read(self):
+        marks = sorted(at for at in self.starts if at <= self.index)
+        return self.starts[marks[-1]] if marks else None
+
+    def stop(self, left, now):
+        self.last = {"id": self.album["id"], "index": self.index, "left": left, "now": now, "side": self.read()} if self.album and self.index >= 0 else None
+        self.album, self.index = None, -1
+
+    def track(self, album, index, offset, now):
+        self.album, self.index = album, index
+        self.starts = {0: ["A", True], **{int(k): v for k, v in self.settings.get("sides", {}).get(str(album["id"]), {}).items()}}
+        last, self.last = self.last, None
+        if (last and index > 0 and last["id"] == album["id"] and last["index"] + 1 == index and last["left"] is not None and abs(last["left"]) <= 15
+                and now - last["now"] < 240 and offset is not None and offset < 18 and index not in self.starts and last["side"]):
+            letter = SIDES[SIDES.index(last["side"][0]) + 1:][:1]
+            if letter and all(v[0] != letter for v in self.starts.values()):
+                self.starts[index] = [letter, True]
+                self.save()
+        return self.read()
+
+    def mark(self, by):
+        if not self.album or self.index < 0:
+            return
+        labels = ["", *SIDES]
+        letter = labels[(labels.index((self.read() or [""])[0]) + by) % len(labels)]
+        self.starts = {at: v for at, v in self.starts.items() if at != self.index and v[0] != letter}
+        if letter:
+            self.starts[self.index] = [letter, False]
+        elif not self.index:
+            self.starts[0] = ["A", True]
+        self.save()
+
+    def save(self):
+        self.settings.set("sides", {**self.settings.get("sides", {}), str(self.album["id"]): self.starts})
+
+
+class Plays:
+    """Counts what was really heard, if you turned that on: app/js/play-history.js."""
+
+    def __init__(self, send):
+        self.send = send
+        self.clear()
+
+    def clear(self):
+        self.now, self.last = None, None
+
+    def tick(self, now, checked, album, audible):
+        passed, self.last = now - self.last if self.last is not None else 0, now
+        if not checked or not audible:
+            if self.now:
+                self.now["audible"] = False
+            return
+        if not self.now or self.now["occurrence"] != checked["id"]:
+            wall = time.time()
+            self.now = {"occurrence": checked["id"], "id": secrets.token_urlsafe(16), "first": wall, "heard": 0, "sent": False, "audible": True,
+                        "anchor": None if checked["began"] is None else wall - (now - checked["began"])}
+        elif self.now["audible"] and 0 < passed <= 1:
+            self.now["heard"] += passed
+        self.now["audible"] = True
+        song, length = checked["song"], checked["song"].get("seconds") or None
+        if not self.now["sent"] and self.now["heard"] >= (min(length / 2, 240) if length else 240):
+            self.now["sent"] = True
+            self.send({"id": self.now["id"], "first_at": self.now["first"], "anchor": self.now["anchor"], "heard": self.now["heard"], "duration": length,
+                       "song": {"artist": song["artist"], "title": song.get("recording_title") or song["title"], "provider_id": song.get("provider_id")},
+                       "album": (album or {}).get("album") or "", "album_id": str((album or {}).get("id") or "")})
+
+
+class App:
+    def __init__(self, program, env):
+        self.program, self.env = program, env
+        self.settings, self.ear, self.inbox, self.quit, self.gave_up = Settings(STATE / "native.json"), Ear(), queue.Queue(), False, False
+        self.process, self.crashes, self.sent = None, [], {}
+        self.waiting, self.clip_wanted = {}, threading.Lock()
+        self.look, self.stat, self.mic = {"accent": "rgb(227 160 75)", "card": "rgb(43 38 32)"}, {}, ""
+        self.allowed, self.naming_problem = False, ""
+        self.follow = self.record = None
+        self.sides, self.plays = Sides(self.settings), Plays(lambda event: self.work(lambda: ask("/api/listens", event)))
+        self.lines, self.line = [], None
+        self.was_music, self.quiet_since, self.song_at, self.recalled = False, time.monotonic(), -1e9, -1e9
+        self.awake, self.asking = time.monotonic() + 15, False
+        self.menu, self.section, self.row, self.inside, self.menu_until = False, SECTIONS[0], "", False, 0
+        self.code_until, self.choosing, self.albums = 0, False, None
+        self.told, self.told_at, self.beat_at = "", 0, 0
+        self.stage_busy = False
+        self.speeds, self.speed_at, self.stat_at = {}, time.monotonic(), time.monotonic()
+        self.changed, self.checked = False, time.monotonic()
+        self.wearing, self.depth_busy, self.depth_problem = None, threading.Lock(), ""
+        self.video, self.playing, self.video_at = None, None, 0
+        self.maker_at, self.making, self.sure_until = time.monotonic() + 90, {}, 0
+        self.preset, self.preset_at, self.been, self.presets, self.misses = None, 0, [], None, 0
+
+    # ---------- the drawing program
+
+    def order(self, *parts):
+        """Tell it something, but not twice."""
+        text = "\t".join(str(p).replace("\t", " ").replace("\n", " ") for p in parts) if len(parts) > 1 else parts[0]
+        self.write(text)
+
+    def show(self, what, *parts):
+        if self.sent.get(what) != parts:
+            self.sent[what] = parts
+            self.order(what, *parts)
+
+    def write(self, text):
+        try:
+            self.process.stdin.write(text + "\n")
+            self.process.stdin.flush()
+        except (OSError, ValueError):
+            pass  # it's gone; listen() will say so
+
+    def start(self):
+        self.sent = {}
+        milk = self.visual[2] == "milk"
+        command = [str(self.program), "--visual", "build" if milk else self.visual[2]]  # projectM comes on with its first preset
+        cover = self.record and picture(self.record.get("cover")) or last_cover()
+        if cover:
+            command += ["--cover", str(cover)]
+            if deep := self.depth_of(cover):
+                command += ["--depth", str(deep)]
+            if thing := object_of(self.record):
+                command += ["--object", str(thing)]
+        room = self.settings.get("room", load(STATE / "heartbeat.json", {}).get("room"))
+        if isinstance(room, (int, float)):
+            command += ["--room", str(room)]
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=self.env)
+        threading.Thread(target=self.hear, args=(self.process,), daemon=True).start()
+        self.order(f"gentle {int(self.choice('Motion') == 'Gentle')}")
+        self.order(f"chill {int(bool(self.settings.get('chill')))}")
+        self.playing = self.preset = None
+        if milk:
+            self.change_preset()
+        self.wearing = cover
+        self.look_deeper()
+
+    def hear(self, process):
+        for line in process.stdout:
+            try:
+                said = json.loads(line)
+            except ValueError:
+                continue
+            if "clip" in said:  # goes to the thread that asked, not through the queue
+                self.waiting["clip"] = said
+                self.waiting["event"].set()
+            else:
+                self.inbox.put(("native", said))
+        process.wait()
+        self.inbox.put(("ended", process))
+
+    def ended(self, process):
+        if process is not self.process or self.quit:
+            return
+        now = time.monotonic()
+        if self.preset and now - self.preset_at < 20:  # it was probably this preset
+            self.settings.set("bad presets", [*self.settings.get("bad presets", []), self.preset][-200:])
+        self.crashes = [t for t in self.crashes if now - t < 600] + [now]
+        if len(self.crashes) > 3:
+            say("The drawing program keeps stopping.")
+            self.quit = self.gave_up = True
+        else:
+            say("The drawing program stopped. Starting it again.")
+            time.sleep(1)
+            self.start()
+
+    # ---------- jobs that take a while, off this thread
+
+    def work(self, job, then=None):
+        def run():
+            try:
+                answer = job()
+            except Exception as problem:
+                answer = problem
+            self.inbox.put(("then", then, answer))
+        threading.Thread(target=run, daemon=True).start()
+
+    def identify(self, seconds):
+        with self.clip_wanted:
+            event = self.waiting["event"] = threading.Event()
+            self.order(f"clip {seconds:.2f}")
+            if not event.wait(5):
+                raise OSError("Not enough fresh microphone audio")
+            clip = self.waiting.pop("clip")
+        if clip["seconds"] < 2.8:
+            raise OSError("Not enough fresh microphone audio")
+        answer = ask("/api/identify", base64.b64decode(clip["clip"]), 72)
+        return {**answer, "at": clip["from"], "duration": clip["seconds"]}
+
+    # ---------- the record
+
+    def start_naming(self):
+        self.follow, self.record, self.lines, self.line = None, None, [], None
+        self.plays.clear()
+        if not self.allowed:
+            return
+        quietly = lambda job: self.work(job)  # noqa: E731
+        self.follow = Follow(
+            self.ear, time.monotonic, self.work, self.identify,
+            lambda song, heard, wrong: ask("/api/album", {"song": song, "heard": heard, "wrong": wrong}),
+            self.on_album, self.on_track,
+            on_soon=lambda song: quietly(lambda a=self.follow.album: self.fetch_lyrics(a, song)),
+            expect=lambda song, heard: quietly(lambda: ask("/api/album", {"song": song, "heard": heard, "maybe": True})),
+            confirm=lambda song: quietly(lambda: ask("/api/confirmed", {"song": song})))  # fmt: skip
+
+    def on_album(self, album, song):
+        self.record = {**album, "track": song["title"]}
+        file = picture(album.get("cover"))
+        self.wear(file)
+        self.begin_song()
+
+    def on_track(self, song):
+        if self.record:
+            self.record["track"] = song["title"]
+        self.begin_song()
+
+    def begin_song(self):
+        self.song_at, self.recalled = time.monotonic(), -1e9
+        f = self.follow
+        self.sides.track(f.album, f.index, f.position(), time.monotonic())
+        self.lines, self.video = [], video_of(f.song)
+        album, song = f.album, f.song
+
+        def sing(answer):
+            if isinstance(answer, Exception):
+                say(f"Lyrics: {answer}")
+            elif self.follow and self.follow.song and self.follow.song["title"] == song["title"]:
+                self.lines = answer.get("lines") or []
+        self.work(lambda: self.fetch_lyrics(album, song), sing)
+
+    @staticmethod
+    def fetch_lyrics(album, song):
+        return ask("/api/lyrics?" + urllib.parse.urlencode({"artist": song["artist"], "title": song["title"], "album": album["album"], "seconds": song.get("seconds") or 0}), seconds=40)
+
+    # ---------- how deep the cover is
+
+    def depth_of(self, cover):
+        file = cover and self.settings.get("depth", True) and depth.kept(STATE / "native-depth", cover)
+        return file if file and file.exists() else None
+
+    def wear(self, file):
+        self.wearing = file
+        deep, thing = self.depth_of(file), file and object_of(self.record)
+        self.order("cover", file, deep or "", thing or "") if deep or thing else self.order(f"cover {file or ''}")
+        self.look_deeper()
+
+    @staticmethod
+    def run_depth(python, *what):
+        done = subprocess.run([str(python), str(HERE / "depth.py"), *map(str, what)], text=True, capture_output=True, timeout=1800)
+        if done.returncode:
+            raise OSError((done.stderr.strip().splitlines() or ["it stopped"])[-1][:120])
+        return done.stdout.strip()
+
+    def get_ready(self):
+        """What depth and objects are worked out with. Only one job at a time may be in here."""
+        home = STATE / "native-depth"
+        if not (home / "ready").exists():
+            self.inbox.put(("tip", "Getting real depth ready for your covers. It’s 140 MB, only this once."))
+            self.run_depth(sys.executable, "ready", home)
+            (home / "ready").touch()
+
+    def look_deeper(self):
+        """Works it out in the background, once for each cover. The first time, it fetches what it needs for that."""
+        cover, home = self.wearing, STATE / "native-depth"
+        if not cover or not self.settings.get("depth", True) or self.depth_of(cover) or self.depth_problem:
+            return
+
+        def job():
+            with self.depth_busy:
+                if cover != self.wearing:
+                    return None  # the record was changed while this waited
+                self.get_ready()
+                return self.run_depth(home / "env/bin/python", "read", home, cover)
+
+        def then(answer):
+            if isinstance(answer, Exception):
+                self.depth_problem = str(answer)
+                say(f"Depth: {answer}")
+                self.tip("Couldn’t get real depth ready. Covers use their light and dark instead.", 6)
+            elif answer and cover == self.wearing and self.settings.get("depth", True):
+                self.order(f"depth {answer}")
+        self.work(job, then)
+
+    def flip_chill(self, by):
+        self.settings.set("chill", not self.settings.get("chill"))
+        self.order(f"chill {int(self.settings.get('chill'))}")
+
+    def flip_depth(self, by):
+        self.settings.set("depth", not self.settings.get("depth", True))
+        self.depth_problem = ""
+        self.order(f"depth {self.depth_of(self.wearing) or ''}")
+        self.look_deeper()
+
+    # ---------- objects: what's on a cover, as a real thing
+
+    def make_objects(self, pick=None):
+        """Has objects.py look for new records on your Discogs, or has it make one you picked. It minds the money."""
+        def job():
+            with self.depth_busy:
+                self.get_ready()
+            what = ["--pick", pick["artist"], pick["album"], str(picture(pick.get("cover")) or "")] if pick else []
+            with subprocess.Popen([str(STATE / "native-depth/env/bin/python"), str(HERE / "objects.py"), "run", *what], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+                for line in worker.stdout:
+                    self.inbox.put(("object", line))
+                problem = worker.stderr.read().strip().splitlines()
+            if worker.returncode:
+                raise OSError((problem or ["it stopped"])[-1][:160])
+
+        def then(answer):
+            if isinstance(answer, Exception):
+                self.making = {}
+                say(f"Objects: {answer}")
+                if pick:
+                    self.tip(f"Couldn’t make it: {answer}", 6)
+        self.work(job, then)
+
+    def object_said(self, line):
+        try:
+            said = json.loads(line)
+        except ValueError:
+            return
+        say(f"Objects: {line.strip()}")
+        name, here = said.get("making") or said.get("made") or said.get("failed"), self.record
+        about = {"artist": said.get("artist") or "", "album": name or ""}
+        if "making" in said:
+            self.making = about
+        elif "made" in said:
+            self.making = {}
+            self.tip(f"{name} is now a 3D object.", 6)
+            if here and here.get("artist") and objects.key_of(here) == objects.key_of(about):
+                self.order(f"object {said['file']}")
+        elif "failed" in said:
+            self.making = {}
+            self.tip(f"No 3D object for {name}. {said['why']}", 8)
+        elif "waiting" in said and self.making:
+            self.making = {}
+            self.tip(f"That’s all {said['most']} for this month. It’s on the list for the next one.", 8)
+        elif "problem" in said:
+            if self.making:
+                self.tip(f"No 3D object yet. {said['problem']}", 8)
+            self.making = {}
+
+    def pick_object(self, by):
+        now, record = time.monotonic(), dict(self.record)
+        if now > self.sure_until:
+            self.sure_until = now + 12
+            return self.tip("This sends the cover to Tripo and costs about 30 credits. Press again to do it.", 12)
+        self.sure_until, self.making = 0, record
+        self.tip("Making a 3D object. It takes a few minutes, and comes on by itself.", 6)
+        self.make_objects(record)
+
+    # ---------- your own videos
+
+    def video_key(self):
+        song = self.follow.song
+        return plain(song["artist"]) + " - " + plain(song["title"])
+
+    def move_video(self, by):
+        times = self.settings.get("video timing", {})
+        self.settings.set("video timing", {**times, self.video_key(): round(times.get(self.video_key(), 0) + by * 0.25, 2)})
+        self.video_at = 0
+
+    def play_video(self):
+        f, now, place = self.follow, time.monotonic(), CHOICES["Videos"].index(self.choice("Videos")) + 1
+        at = f.position() if f and f.song else None
+        on = self.video and self.ear.music and at is not None and place < 3 and self.visual[2] == "build"
+        if on and not shutil.which("ffmpeg"):
+            self.video = None
+            return self.tip("Your videos need ffmpeg:  sudo apt install ffmpeg", 10)
+        if on:
+            at += self.settings.get("video timing", {}).get(self.video_key(), 0)
+        wanted = (self.video, place) if on else None
+        if wanted != self.playing:
+            self.playing, self.video_at = wanted, now
+            self.order("video", self.video, f"{at:.3f}", place) if on else self.order("video ")
+        elif on and now - self.video_at > 2:
+            self.video_at = now
+            self.order(f"at {at:.3f}")
+
+    # ---------- projectM's presets
+
+    def change_preset(self, by=1):
+        """The next one, or the one before. The ones here, yours in state/projectm, and those in state/projectm.zip."""
+        before = self.been[-2] if by < 0 and len(self.been) > 1 else None
+        self.preset_at = time.monotonic()
+
+        def job():
+            if self.presets is None:
+                own = [*(HERE / "presets").glob("*.milk"), *(STATE / "projectm").glob("*.milk")]
+                pack = 0
+                try:
+                    pack = sum(n for _, n in ask("/api/projectm/pack").get("groups", []))
+                except (OSError, ValueError, AttributeError):
+                    pass
+                self.presets = [*map(str, sorted(own)), *range(pack)]
+            bad = self.settings.get("bad presets", [])
+            left = [p for p in self.presets if p not in bad and p not in self.been[-min(50, len(self.presets) // 2):]]
+            which = before if before is not None else random.choice(left or self.presets)
+            if isinstance(which, str):
+                return which, Path(which).stem, which
+            name, text = ask(f"/api/projectm/pack/{which}")
+            file = STATE / "native-preset.milk"
+            file.write_text(text, "utf-8")
+            return which, name, str(file)
+
+        def then(answer):
+            if isinstance(answer, Exception):
+                return say(f"Preset: {answer}")
+            if self.visual[2] != "milk":
+                return
+            self.preset, self.preset_name, file = answer
+            self.preset_at = time.monotonic()
+            self.been = self.been[:-2] if before is not None else self.been
+            self.been = [*self.been, self.preset][-200:]
+            self.order(f"preset {file}")
+        self.work(job, then)
+
+    def preset_loaded(self, said):
+        if self.visual[2] != "milk":
+            return
+        if said["preset"]:
+            self.misses = 0
+            return self.show("visual", "milk")
+        say(f"Preset {self.preset_name}: {said['why']}")
+        self.misses += 1
+        self.settings.set("bad presets", [*self.settings.get("bad presets", []), self.preset][-200:])
+        if "preset" in said["why"] and self.misses < 8:
+            return self.change_preset()
+        self.misses = 0
+        self.choose(VISUALS[0])
+        self.tip(f"projectM isn’t working here: {said['why']}", 6)
+
+    def change_album(self, by, pick=None):
+        f = self.follow
+        if not f or not f.album or self.choosing:
+            return
+        self.choosing, song, album = True, f.song, f.album
+
+        def job():
+            others = f.others or ask("/api/album", {"song": song, "others": True}, 40)["others"]
+            if len(others) < 2:
+                return "This song isn’t on any other album I can find."
+            here = next((i for i, o in enumerate(others) if o["id"] == album["id"]), -1)
+            right = next((o for o in others if o["id"] == pick), None) if pick else others[(here + by) % len(others)]
+            return right and (ask("/api/album", {"song": song, "wrong": album["id"], "right": right}, 40)["album"], others)
+
+        def then(answer):
+            self.choosing = False
+            if isinstance(answer, (Exception, str)):
+                self.tip(answer if isinstance(answer, str) else f"Couldn’t change the album: {answer}")
+            elif answer and self.follow is f and f.album is album and f.song and f.song["title"] == song["title"]:
+                f.correct(*answer)
+                self.on_album(answer[0], f.song)
+        self.work(job, then)
+
+    def allow(self, yes):
+        def then(answer):
+            if isinstance(answer, Exception):
+                return self.tip(f"Couldn’t change that: {answer}")
+            self.names(answer)
+            self.tip("Fidelity will name your records. The first time, it needs a minute to get ready." if yes else "Records won’t be named. You can change this in the menu.", 6)
+        self.work(lambda: ask("/api/names", {"allowed": yes}), then)
+
+    def names(self, answer):
+        if isinstance(answer, Exception):
+            return
+        before, self.allowed, self.naming_problem = self.allowed, answer.get("allowed"), answer.get("problem") or ""
+        if before != self.allowed or (self.allowed and not self.follow):
+            self.start_naming()
+        elif answer.get("ready") and self.follow:
+            self.follow.retry()
+
+    # ---------- settings and the menu
+
+    def choice(self, name):
+        value = self.settings.get(name)
+        return value if value in CHOICES[name] else CHOICES[name][0]
+
+    @property
+    def visual(self):
+        return next((v for v in VISUALS if v[0] == self.settings.get("visual")), VISUALS[0])
+
+    def choose(self, which):
+        self.settings.set("visual", which[0])
+        if which[2] == "milk":
+            self.change_preset()  # it comes on with it
+        else:
+            self.preset = None
+            self.show("visual", which[2])
+        self.tip(which[1], 1.8)
+
+    def rows(self):
+        def flip(key, usual):
+            return lambda by: self.settings.set(key, not self.settings.get(key, usual))
+
+        def step(name):
+            def change(by):
+                values = CHOICES[name]
+                self.settings.set(name, values[(values.index(self.choice(name)) + by) % len(values)])
+                if name == "Motion":
+                    self.order(f"gentle {int(self.choice(name) == 'Gentle')}")
+                if name == "Now playing":
+                    self.song_at = time.monotonic()
+            return change
+
+        at, side = VISUALS.index(self.visual), self.sides.read()
+        rows = [
+            ("Visuals", "Visual", self.visual[1], None, lambda by: self.choose(VISUALS[(at + by) % len(VISUALS)])),
+            *([("Visuals", "Preset", self.preset_name if self.preset is not None else "Loading", None, self.change_preset)] if self.visual[2] == "milk" else []),
+            ("Visuals", "Motion", self.choice("Motion"), None, step("Motion")),
+            ("Visuals", "React to drops", None, not self.settings.get("chill"), self.flip_chill),
+            ("Visuals", "Real depth", None, self.settings.get("depth", True), self.flip_depth),
+            ("Visuals", "Your videos", self.choice("Videos"), None, step("Videos")),
+            *([("Visuals", "Video timing", f"{self.settings.get('video timing', {}).get(self.video_key(), 0):+.2f} s", None, self.move_video)] if self.video and self.follow and self.follow.song else []),
+            ("Now playing", "Now playing", self.choice("Now playing"), None, step("Now playing")),
+            ("Now playing", "Lyrics", None, self.settings.get("lyrics", True), flip("lyrics", True)),
+        ]
+        if self.follow:
+            name = "Changing" if self.choosing else self.follow.album["album"] if self.follow.album else "Finding out" if self.ear.music else "Nothing playing"
+            rows.append(("Now playing", "Album", name, None, self.change_album))
+        if self.record and side:
+            rows.append(("Now playing", "Side starts here", f"Side {side[0]}{'?' if side[1] else ''}", None, self.sides.mark))
+        if self.record and self.record.get("artist") and objects.KEYS.exists() and not object_of(self.record):
+            busy = self.making and objects.key_of(self.making) == objects.key_of(self.record)
+            rows.append(("Now playing", "Making a 3D object" if busy else "Make 3D object", None, None, (lambda by: None) if busy else self.pick_object))
+        return [*rows,
+            ("Listening", "Name my records", None, bool(self.allowed), lambda by: self.allow(not self.allowed)),
+            ("Listening", "Listening history", None, self.settings.get("history", False), flip("history", False)),
+            ("Listening", "Reconnect microphone", None, None, lambda by: (self.order("mic"), self.tip("Reconnecting the microphone", 2.5))),
+            ("System", "Idle", self.choice("Idle"), None, step("Idle")),
+            ("System", "Phone remote", None, None, lambda by: self.invite()),
+            ("System", "Details", None, self.settings.get("details", False), flip("details", False)),
+            *([] if RELEASE else [("System", "Web version", None, None, lambda by: setattr(self, "quit", True))]),
+        ]  # fmt: skip
+
+    def open_menu(self, on=True):
+        self.menu, self.inside = on, False
+        self.menu_until = time.monotonic() + 30
+
+    def menu_state(self):
+        rows = self.rows()
+        sections = [s for s in SECTIONS if any(r[0] == s for r in rows)]
+        if self.section not in sections:
+            self.section = sections[0]
+        here = [r for r in rows if r[0] == self.section]
+        row = next((r for r in here if r[1] == self.row), here[0])
+        self.row = row[1]
+        return sections, here, row
+
+    def menu_key(self, key):
+        self.menu_until = time.monotonic() + 30
+        sections, here, row = self.menu_state()
+        if key == "menu" or (key == "back" and not self.inside):
+            self.open_menu(False)
+        elif key == "back":
+            self.inside = False
+        elif key in ("up", "down"):
+            by = 1 if key == "down" else -1
+            if self.inside:
+                self.row = here[(here.index(row) + by) % len(here)][1]
+            else:
+                self.section, self.row = sections[(sections.index(self.section) + by) % len(sections)], ""
+        elif key in ("left", "right", "ok"):
+            if not self.inside:
+                self.inside = True
+            elif key == "ok" or row[2] is not None or row[3] is not None:  # only OK presses buttons
+                row[4](-1 if key == "left" else 1)
+
+    def draw_menu(self):
+        if not self.menu:
+            return self.show("menu", 0)
+        sections, here, _ = self.menu_state()
+        caption = f"{self.visual[1]}  ·  {'Listening' if self.ear.music else 'Quiet'}"
+        feet = ("↑ ↓  Select    ← →  Change    OK  Confirm", "Back  Sections") if self.inside else ("↑ ↓  Section    OK  Open", "Back  Close")
+        sep = "\x1f"
+        self.show("menu", 1, caption, *feet, int(self.inside), *(sep.join(("s", s, str(int(s == self.section)))) for s in sections),
+                  *(sep.join(("r", name, value or "", "toggle" if on is not None else "step" if value is not None else "action", str(int(bool(on))), str(int(name == self.row)))) for _, name, value, on, _ in here))  # fmt: skip
+
+    def tip(self, text, seconds=4):
+        self.order("tip", text, seconds)
+
+    def invite(self):
+        self.open_menu(False)
+
+        def then(answer):
+            if isinstance(answer, Exception) or answer.get("problem"):
+                text, n, bits = str(answer if isinstance(answer, Exception) else answer["problem"]), 0, ""
+            else:
+                grid = qr.code(answer["url"])
+                n = len(grid) + 8  # the quiet border a camera needs
+                bits = "".join("1" if 4 <= y < n - 4 and 4 <= x < n - 4 and grid[y - 4][x - 4] else "0" for y in range(n) for x in range(n))
+                text = f"On the same Wi-Fi as this TV ({urllib.parse.urlsplit(answer['url']).netloc})."
+            self.code_until = time.monotonic() + 120
+            self.order("code", 1, n, bits, text)
+        self.work(lambda: ask("/api/phones"), then)
+
+    def hide_code(self):
+        self.code_until = 0
+        self.order("code", 0)
+
+    # ---------- buttons
+
+    def press(self, key):
+        now = time.monotonic()
+        idle, self.awake = self.idle(), now + 15
+        if idle:
+            return  # the first press only wakes it
+        if self.code_until:
+            return self.hide_code()
+        if self.menu and key not in ("info", "lyrics"):
+            return self.menu_key(key)
+        if self.asking and key in ("ok", "back"):
+            return self.answer(key == "ok")
+        if key == "ok" and self.record and self.ear.music and not self.card_on():
+            self.recalled = now
+        elif key in ("left", "right"):
+            self.choose(VISUALS[(VISUALS.index(self.visual) + (1 if key == "right" else -1)) % len(VISUALS)])
+        elif key == "lyrics":
+            self.settings.set("lyrics", not self.settings.get("lyrics", True))
+            self.tip(f"Lyrics {'on' if self.settings.get('lyrics') else 'off'}", 1.5)
+        elif key == "info":
+            self.settings.set("details", not self.settings.get("details", False))
+        elif key != "back":
+            self.open_menu()
+
+    def answer(self, yes):
+        self.asking = False
+        self.allow(yes)
+
+    def phone(self, sent):
+        self.awake = time.monotonic() + 15
+        what = sent.get("do")
+        if what == "hello" and self.code_until:
+            self.hide_code()
+            self.tip("Phone connected.")
+        elif what == "key" and sent.get("key") in KEYS:
+            self.press(sent["key"])
+        elif what == "scene":
+            if found := next((v for v in VISUALS if v[0] == sent.get("id")), None):
+                self.choose(found)
+        elif what == "row":
+            if row := next((r for r in self.rows() if r[1] == sent.get("name") and r[1] != "Phone remote"), None):
+                row[4](-1 if sent.get("by") == -1 else 1)
+        elif what == "names" and self.asking:
+            self.answer(bool(sent.get("allowed")))
+        elif what == "albums" and self.follow and self.follow.song:
+            song, f = self.follow.song, self.follow
+
+            def then(found):
+                self.albums = None if isinstance(found, Exception) else (song["title"], [{k: o.get(k) for k in ("id", "album", "year", "picture")} for o in found])
+            self.work(lambda: f.others or ask("/api/album", {"song": song, "others": True}, 40)["others"], then)
+        elif what == "album" and sent.get("id"):
+            self.change_album(0, sent["id"])
+            self.albums = None
+
+    # ---------- what the TV shows now
+
+    def card_on(self):
+        now, mode = time.monotonic(), self.choice("Now playing")
+        if now - self.recalled < 15 or mode == "Always":
+            return True
+        age = now - self.song_at
+        return {"Minimal": False, "Periodic": age % 120 < 15}.get(mode, age < 60)
+
+    def idle(self):
+        return not self.ear.music and self.choice("Idle") != "Visual" and time.monotonic() > max(self.quiet_since + 90, self.awake) and not self.menu and not self.code_until
+
+    def side(self):
+        s = self.sides.read()
+        return f"Side {s[0]}{'?' if s[1] else ''}" if s else ""
+
+    def refresh(self):
+        now, r = time.monotonic(), self.record
+        if self.menu and now > self.menu_until:
+            self.open_menu(False)
+        if self.code_until and now > self.code_until:
+            self.hide_code()
+        if r:
+            self.show("card", int(self.ear.music and self.card_on()), r.get("track") or r["album"], r["artist"], ", ".join(filter(None, [r["album"] if r.get("track") else "", r.get("year"), self.side()])))
+        else:
+            self.show("card", 0, "", "", "")
+        at = self.follow.position() if self.follow else None
+        lines, i = self.lines, -1
+        if at is None or not lines or not self.ear.music or not self.settings.get("lyrics", True) or at > lines[-1]["at"] + 12:
+            self.show("sing", "", "")
+        else:
+            while i + 1 < len(lines) and lines[i + 1]["at"] <= at + 0.25:
+                i += 1
+            text = [line["text"] or "♪" for line in lines]
+            # Nothing until the first line is near: an introduction is for listening to.
+            self.show("sing", text[i] if i >= 0 else "", text[i + 1] if i + 1 < len(text) and (i >= 0 or lines[0]["at"] - at < 6) else "")
+        idle = self.idle()
+        self.show("idle", int(idle), time.strftime("%H:%M") if self.choice("Idle") == "Clock" else "")
+        if self.settings.get("details", False):
+            s, f = self.stat, self.follow
+            self.show("details", "\x1f".join(filter(None, [
+                "Quiet" if not self.ear.music else f"{s.get('bpm'):.0f} BPM" if s.get("bpm") else "Music", self.mic[:44], f"Sound {self.ear.db:.0f} dB, room {self.ear.floor:.0f} dB",
+                f"{s.get('fps', 0):.0f} fps, {s.get('height', 0)}p, {s.get('cost_p95', 0):.1f} ms", (f.state if f else self.naming_problem or "Not naming records")[:60],
+                f"Named in {f.took:.0f} s" if f and f.album and f.took else "", "Native"])))  # fmt: skip
+        else:
+            self.show("details", "")
+        self.draw_menu()
+
+    def stage(self):
+        """What phones see. The same as whatIsOn() in app/js/main.js."""
+        r, f = self.record, self.follow
+        return {
+            "accent": self.look["accent"], "card": self.look["card"], "screen": None, "asking": self.asking, "music": self.ear.music,
+            "record": r and {"title": r.get("track") or r["album"], "artist": r["artist"], "album": r["album"], "year": r.get("year"), "cover": r.get("cover")},
+            "diagnostics": f"{self.stat.get('fps', 0):.0f} fps · {self.stat.get('height', 0)}p" if self.settings.get("details") else None,
+            "visual": self.visual[0], "visuals": [{"id": v[0], "name": v[1]} for v in VISUALS],
+            "rows": [{"name": n, "value": v or ("On" if on else "Off" if on is not None else None), **({"on": on} if on is not None else {})} for _, n, v, on, _ in self.rows() if n not in ("Visual", "Album", "Phone remote", "Web version")],
+            "named": bool(f and f.album), "albums": {"here": f.album["id"], "list": self.albums[1]} if self.albums and f and f.song and f.album and f.song["title"] == self.albums[0] else None,
+        }  # fmt: skip
+
+    def publish(self):
+        now = time.monotonic()
+        text = json.dumps(self.stage())
+        if not self.stage_busy and (text != self.told or now - self.told_at > 10):
+            self.stage_busy, self.told, self.told_at = True, text, now
+
+            def then(answer):
+                self.stage_busy = False
+                if isinstance(answer, Exception):
+                    self.told = ""
+            self.work(lambda: ask("/api/stage", text.encode(), 4), then)
+        if now - self.beat_at > 10 and self.stat and (now - self.stat_at < 40 or not RELEASE):  # no pictures, no sign of life
+            self.beat_at, s, f = now, self.stat, self.follow
+            beat = {"version": RELEASE or "native", "ok": True, "kiosk": bool(RELEASE), "frame_age": round((now - self.stat_at) * 1000), "fps": 0 if self.idle() else round(s.get("fps", 0)), "target_fps": 60, "scene": "native-" + self.visual[2], "height": s.get("height"), "idle": self.idle(),
+                    "music": self.ear.music, "bpm": s.get("bpm"), "sound": round(self.ear.db), "room": round(self.ear.floor), "mic": self.mic, "render_sample": not self.idle(), "names": f.state if f else "not naming records"}  # fmt: skip
+            self.work(lambda: ask("/api/heartbeat", beat, 5))
+
+    def keep_speed(self):
+        """The last few minutes of each visual, in a small file: only how fast it draws, nothing about the music."""
+        s, now = self.stat, time.monotonic()
+        if not self.idle() and s.get("cost"):
+            self.speeds[s["visual"]] = [*self.speeds.get(s["visual"], []), [s[k] for k in ("fps", "gap_p95", "cost_p95", "height", "grains")]][-300:]
+        if now - self.speed_at > 30 and self.speeds:
+            self.speed_at = now
+            try:
+                (STATE / "native-speed.json").write_text(json.dumps({"version": version(), "screen": f"{s.get('screen')} at {s.get('hz')} Hz", "visuals": self.speeds}))
+            except OSError:
+                pass
+
+    # ---------- the server's messages: the TV's remote, phones, and naming
+
+    def events(self):
+        while not self.quit:
+            try:
+                with local.open(SERVER + "/api/events", timeout=40) as stream:
+                    self.inbox.put(("names",))
+                    event = ""
+                    for raw in stream:
+                        line = raw.decode(errors="replace").strip()
+                        if line.startswith("event: "):
+                            event = line[7:]
+                        elif line.startswith("data: ") and event in ("key", "phone", "names"):
+                            self.inbox.put((event, line[6:]))
+            except (OSError, ValueError):
+                pass
+            time.sleep(3)
+
+    # ---------- the loop
+
+    def handle(self, kind, *rest):
+        if kind == "then":
+            if rest[0]:
+                rest[0](rest[1])
+        elif kind == "ended":
+            self.ended(rest[0])
+        elif kind == "key" and rest[0] in KEYS:
+            self.press(rest[0])
+        elif kind == "phone":
+            try:
+                self.phone(json.loads(rest[0]))
+            except (ValueError, AttributeError):
+                pass
+        elif kind == "object":
+            self.object_said(rest[0])
+        elif kind == "tip":
+            self.tip(rest[0], 8)
+        elif kind == "names":
+            self.work(lambda: ask("/api/names"), self.names)
+        elif kind == "native":
+            said = rest[0]
+            if "ear" in said:
+                music, self.ear.gaps, self.ear.db, self.ear.floor = said["ear"]
+                self.ear.music = bool(music)
+            elif "stat" in said:
+                self.stat, self.stat_at = said, time.monotonic()
+                self.keep_speed()
+            elif "key" in said:
+                self.press(said["key"])
+            elif "accent" in said:
+                self.look = said
+            elif "preset" in said:
+                self.preset_loaded(said)
+            elif "ready" in said:
+                self.mic = said["mic"]
+                say(f"On the TV: {said['chip']}, {said['hz']} Hz. Microphone: {said['mic']}.")
+                if self.mic.startswith("no microphone"):
+                    self.tip("No microphone found. Plug it in, then choose Reconnect microphone in the menu.", 60)
+            elif "problem" in said:
+                say("Native: " + said["problem"])
+
+    def tick(self):
+        now, ear = time.monotonic(), self.ear
+        if ear.music != self.was_music:
+            self.was_music = ear.music
+            if ear.music:
+                self.record, self.song_at = None, now
+                if self.allowed is None:
+                    self.asking = True
+                    self.tip("Name your records? Short clips go to Shazam and are never kept.   OK: yes   Back: no", 1e6)
+            else:
+                f = self.follow
+                at, length = (f.position(), (f.song or {}).get("seconds")) if f else (None, None)
+                self.sides.stop(length - at if length and at is not None else None, now)
+                self.quiet_since, self.lines, self.video = now, [], None
+                self.settings.set("room", round(ear.floor, 1))
+                if self.asking:
+                    self.asking = False
+                    self.tip("", 0)
+        if self.follow:
+            self.follow.tick()
+            if self.settings.get("history", False):
+                self.plays.tick(now, self.follow.verified, self.follow.album, ear.music and ear.db >= ear.floor + 6)
+
+        if RELEASE and now - self.checked > 5:
+            self.checked, new = now, installed()
+            # A new version waits for the record to end. Work in progress (./dev tv) doesn't.
+            if new and new != RELEASE and (new.startswith("preview-") or RELEASE.startswith("preview-") or not ear.music and now - self.quiet_since > 4):
+                say(f"Changing to {new[:8]}.")
+                self.quit = self.changed = True
+        self.play_video()
+        if now > self.maker_at:
+            self.maker_at = now + 6 * 3600
+            if objects.KEYS.exists():
+                self.make_objects()
+        if self.visual[2] == "milk" and self.ear.music and now - self.preset_at > 60 and not self.menu:
+            self.change_preset()
+
+    def run(self):
+        self.start()
+        threading.Thread(target=self.events, daemon=True).start()
+        published = 0
+        while not self.quit:
+            try:
+                self.handle(*self.inbox.get(timeout=0.05))
+                while True:
+                    self.handle(*self.inbox.get_nowait())
+            except queue.Empty:
+                pass
+            self.tick()
+            self.refresh()
+            if time.monotonic() - published > 0.3:
+                published = time.monotonic()
+                self.publish()
+
+    def close(self):
+        self.quit = True
+        if not self.process:
+            return
+        self.write("quit")
+        for end in (lambda: None, self.process.terminate, self.process.kill):
+            end()
+            try:
+                self.process.wait(4)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+
+
+def version():
+    for file in (HERE / "VERSION", HERE.parent / "VERSION"):  # the trial, or an installed release
+        if file.is_file():
+            return file.read_text().strip()[:8]
+    return "unpacked"
+
+
+def speed():
+    kept = load(STATE / "native-speed.json", {})
+    if not kept:
+        return say("Nothing yet. Leave native Fidelity on for a minute with a record playing, and try again.")
+    say(f"Native {kept['version']}, screen {kept['screen']}")
+    say(f"{'':12}{'typical':>9}{'worst tenth':>13}{'stutter':>9}{'work':>9}   drawn")
+    for name, rows in kept["visuals"].items():
+        fps, gaps, costs = (sorted(r[i] for r in rows) for i in range(3))
+        low, high = fps[len(fps) // 10], costs[len(costs) * 9 // 10]
+        drawn = f"{rows[-1][3]}p" + (f", {rows[-1][4]:,} grains" if name == "build" else "")
+        say(f"{next((v[1] for v in VISUALS if v[2] == name), name):12}{fps[len(fps) // 2]:>5.0f} fps{low:>9.0f} fps{gaps[len(gaps) // 2]:>6.0f} ms{high:>6.1f} ms   {drawn}")
+    for what, command in (("Temperature", "measure_temp"), ("Throttled", "get_throttled")):
+        try:
+            say(f"{what}: " + subprocess.run(["vcgencmd", command], text=True, capture_output=True, timeout=4).stdout.strip().split("=")[-1])
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def serve():
+    """As the TV's own service, started and watched over by pi/fidelity.py."""
+    env = desktop()
+    if not env:
+        sys.exit("The TV's desktop isn't running yet.")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    app = App(Path(os.environ.get("FIDELITY_NATIVE", HERE / "fidelity-native")), env)
+    try:
+        app.run()
+        if app.gave_up:
+            try:
+                ask("/api/heartbeat", {"version": RELEASE, "ok": False, "error": "the drawing program keeps stopping", "kiosk": True}, 5)
+            except OSError:
+                pass
+            sys.exit("Native Fidelity stopped.")
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        app.close()
+    sys.exit(75 if app.changed else 0)
+
+
+def main():
+    if "speed" in sys.argv:
+        return speed()
+    if RELEASE:
+        return serve()
+    env = desktop() or (dict(os.environ) if "--any" in sys.argv else None)
+    if not env:
+        sys.exit("The TV's desktop isn't running, so there's nowhere to show it. Turn the TV on, restart the Pi, and try again.")
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda *_: sys.exit(0))  # so that the end below always happens
+    was_on = systemctl("is-active", "--quiet", TV).returncode == 0 or os.environ.get("FIDELITY_WAS_ON") == "1"
+    app, failed = App(Path(os.environ.get("FIDELITY_NATIVE", HERE / "fidelity-native")), env), None
+    try:
+        if was_on:
+            say("Taking the web version off the TV...")
+            systemctl("stop", TV)
+        app.run()
+        if app.gave_up:
+            failed = "Native Fidelity stopped."
+    except KeyboardInterrupt:
+        pass
+    except OSError as problem:
+        failed = str(problem)
+    finally:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, signal.SIG_IGN)  # nothing may come between here and the TV being back
+        app.close()
+        if was_on:
+            systemctl("start", TV)
+        say("\nThe web version is back on the TV." if was_on else "\nStopped. The web version wasn't on, so it's left off.")
+    if failed:
+        sys.exit(failed)
+
+
+if __name__ == "__main__":
+    main()
