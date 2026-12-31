@@ -14,6 +14,8 @@
   fidelity projectm-bench  compare native and browser projectM (opt-in)
   fidelity performance  daily render metrics (--days 7 --json for export)
   fidelity plays        local listening counts (--days 30 --json for export)
+  fidelity desktop off  start without the Raspberry Pi desktop: only Fidelity ("on" brings it back)
+  fidelity drill        break it on purpose, and see how fast it comes back
   fidelity uninstall    remove it (your covers stay)
 
 A new version is unpacked beside the old one and switched to in one step. The page reloads when the
@@ -21,6 +23,14 @@ record ends, and has to report in before the version counts as good. If it doesn
 
 On a 64-bit Pi, what's on the TV is the native program (native/). GitHub builds it for every version, and a version isn't
 installed before its program is there. A browser is only used where there is no such program, or if it can't be kept going.
+
+A picture on the TV comes before everything else. What happens when there is none, a step at a time:
+  the drawing stops or freezes    native/app.py starts it again, and then in simpler and simpler ways
+  app.py stops                    tv() starts it again, for ever, from a release that isn't damaged
+  a new version has no picture    judge() goes back to the last one that worked
+  still nothing                   monitor() restarts everything; without a desktop, it then restarts the Pi, once, and after
+                                  that brings the desktop back; on the desktop, a browser takes over
+  the whole Pi hangs              its hardware watchdog restarts it
 """
 import fcntl
 import hashlib
@@ -48,6 +58,8 @@ COMMAND = HOME / ".local/bin/fidelity"
 REPO, RELEASES, CURRENT, STATE = BASE / "repo.git", BASE / "releases", BASE / "current", BASE / "state"
 SOURCE = os.environ.get("FIDELITY_SOURCE", "https://github.com/Northcoded/fidelity.git")
 BRANCH = os.environ.get("FIDELITY_BRANCH", "main")
+DRM = Path(os.environ.get("FIDELITY_DRM", "/sys/class/drm"))
+RUN = Path(os.environ.get("FIDELITY_RUN") or Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "fidelity")  # in memory
 PORT = int(os.environ.get("FIDELITY_PORT", "8080"))
 PATIENCE = 180  # seconds a page may stay silent before the version is blamed
 TV_PATIENCE = 45  # separate from release rollback
@@ -69,21 +81,158 @@ def say(text):
 
 
 def load(name):
-    try:
-        return json.loads((STATE / name).read_text())
-    except (OSError, ValueError):
-        return {}
+    for folder in (RUN, STATE):
+        try:
+            found = json.loads((folder / name).read_text())
+            if isinstance(found, dict):
+                return found
+        except (OSError, ValueError):
+            pass
+    return {}
 
 
 def save(name, value):
-    STATE.mkdir(parents=True, exist_ok=True)
-    fresh = STATE / (name + ".new")
-    fresh.write_text(json.dumps(value, indent=1))
-    os.replace(fresh, STATE / name)
+    """In the state folder. On a full or broken card, in memory: nothing here is worth losing the picture for."""
+    for folder in (STATE, RUN):
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            fresh = folder / (name + ".new")
+            fresh.write_text(json.dumps(value, indent=1))
+            os.replace(fresh, folder / name)
+            if folder is STATE and (RUN / name).exists():
+                (RUN / name).unlink()
+            return folder is STATE
+        except OSError:
+            continue
+    return False
 
 
 def current():
     return CURRENT.resolve().name if CURRENT.is_symlink() else None
+
+
+# ---------- with no desktop at all
+
+# The text screen that is there before and after Fidelity's picture: empty, and without a blinking cursor.
+BLANK = """[Unit]
+Description=An empty screen for Fidelity
+After=plymouth-quit.service systemd-vconsole-setup.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'dmesg -n 1; printf "\\033[2J\\033[H\\033[?25l" > /dev/tty1'
+[Install]
+WantedBy=multi-user.target
+"""
+# Fidelity runs as a normal user and can't bring the desktop back. So it leaves a note, and this does only that.
+BACK_PATH = """[Unit]
+Description=Does Fidelity need help?
+[Path]
+PathExists={note}
+[Install]
+WantedBy=multi-user.target
+"""
+BACK = """[Unit]
+Description=What Fidelity can't do as a normal user: restart the Pi, or bring its desktop back
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh {script} {note}
+"""
+# The note goes first. If it can't, nothing happens: a Pi must never restart again and again because of it.
+HELP = """#!/bin/sh
+wish=$(head -c 6 "$1") && rm -- "$1" && [ ! -e "$1" ] || exit 1
+if [ "$wish" = reboot ]; then
+  [ "$(cut -d. -f1 /proc/uptime)" -gt 180 ] && systemctl --no-block reboot
+  exit 0
+fi
+systemctl set-default graphical.target
+systemctl enable getty@tty1.service
+systemctl disable fidelity-blank.service
+systemctl --no-block start getty@tty1.service graphical.target
+"""
+WATCH = """[Manager]
+RuntimeWatchdogSec=15
+"""
+ROOT_FILES = {"/etc/systemd/system/fidelity-blank.service": BLANK, "/etc/systemd/system/fidelity-help.path": BACK_PATH, "/etc/systemd/system/fidelity-help.service": BACK,
+              "/usr/local/lib/fidelity-help.sh": HELP, "/etc/systemd/system.conf.d/90-fidelity.conf": WATCH, "/etc/sysctl.d/90-fidelity.conf": "kernel.panic = 10\n"}
+NOTE, OWN_START = STATE / "need-help", UNITS / "default.target.wants/fidelity-tv.service"
+
+
+def direct():
+    """Did this Pi start without a desktop?"""
+    if "FIDELITY_DIRECT" in os.environ:
+        return os.environ["FIDELITY_DIRECT"] == "1"
+    done = subprocess.run(["systemctl", "get-default"], text=True, capture_output=True)
+    return done.stdout.strip() == "multi-user.target" and OWN_START.is_symlink()
+
+
+def want_desktop(why):
+    say(f"{why} The desktop comes back.")
+    systemctl("stop", "--no-block", "fidelity-tv.service")  # it lets go of the screen; the desktop starts it again
+    OWN_START.unlink(missing_ok=True)
+    ask_root("desktop")
+
+
+def ask_root(wish):
+    try:
+        fresh = NOTE.with_suffix(".new")
+        fresh.write_text(wish + "\n")
+        os.replace(fresh, NOTE)
+        return True
+    except OSError as problem:
+        say(f"Couldn't ask for help: {problem}")
+
+
+def root(*command, text=None):
+    subprocess.run(["sudo", *command], check=True, text=True, input=text, stdout=subprocess.DEVNULL)
+
+
+def ready_alone():
+    """What would go wrong without a desktop, before anything is changed."""
+    if not native_ready():
+        return "The native program isn't here yet. Wait a few minutes, and try again."
+    if not list(Path("/dev/dri").glob("card*")):
+        return "This Pi can't draw without a desktop: there is no /dev/dri/card. Look for dtoverlay=vc4-kms-v3d in /boot/firmware/config.txt."
+    # Networks that belong to someone's desktop, or keep their password there, wouldn't come up.
+    active = subprocess.run(["nmcli", "-t", "-f", "UUID,TYPE", "connection", "show", "--active"], text=True, capture_output=True) if shutil.which("nmcli") else None
+    for line in active.stdout.splitlines() if active else []:
+        name, _, kind = line.partition(":")
+        if "wireless" not in kind and "ethernet" not in kind:
+            continue
+        about = subprocess.run(["nmcli", "-g", "connection.id,connection.permissions,802-11-wireless-security.psk-flags", "connection", "show", name], text=True, capture_output=True).stdout.splitlines()
+        about += [""] * 3
+        if about[1].strip() or about[2].strip()[:1] in ("1", "2"):
+            return f"The network \"{about[0]}\" only works while the desktop is on, so the Pi would be offline. In its settings, let all users connect, and try again."
+
+
+def desktop():
+    wish = sys.argv[2] if len(sys.argv) > 2 else ""
+    if wish not in ("on", "off"):
+        return say("Fidelity runs " + ("without a desktop." if direct() else "on the desktop.") + "\nTo change that:  fidelity desktop off   or   fidelity desktop on")
+    if wish == "on":
+        root("systemctl", "set-default", "graphical.target")
+        root("systemctl", "enable", "getty@tty1.service")
+        subprocess.run(["sudo", "systemctl", "disable", "fidelity-blank.service", "fidelity-help.path"], capture_output=True)
+        root("rm", "-f", *ROOT_FILES)
+        OWN_START.unlink(missing_ok=True)
+        return say("The desktop comes back when the Pi restarts:  sudo reboot")
+    if problem := ready_alone():
+        sys.exit(problem)
+    say("From the next start there is only Fidelity on the TV. SSH keeps working. It may ask for your password.")
+    groups = {"video", "render", "input", "audio"} & {line.split(":")[0] for line in Path("/etc/group").read_text().splitlines()}
+    root("usermod", "-aG", ",".join(sorted(groups)), os.environ.get("USER") or run("id", "-un"))
+    NOTE.unlink(missing_ok=True)
+    for name, text in ROOT_FILES.items():
+        root("mkdir", "-p", str(Path(name).parent))
+        root("tee", name, text=text.replace("{note}", str(NOTE)).replace("{script}", "/usr/local/lib/fidelity-help.sh"))
+    root("systemctl", "daemon-reload")
+    root("systemctl", "enable", "fidelity-blank.service", "fidelity-help.path")
+    root("systemctl", "disable", "getty@tty1.service")
+    OWN_START.parent.mkdir(parents=True, exist_ok=True)
+    OWN_START.unlink(missing_ok=True)
+    OWN_START.symlink_to(UNITS / "fidelity-tv.service")
+    root("systemctl", "set-default", "multi-user.target")  # last: until here, nothing has changed
+    say("Ready. Restart the Pi:  sudo reboot\nIf the TV is on and there's still no picture after about ten minutes, the desktop comes back by itself.\nTo bring it back yourself:  ~/.local/bin/fidelity desktop on")
 
 
 # ---------- the native program
@@ -97,6 +246,38 @@ def native_address():
         return given
     repo = re.search(r"github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", SOURCE)
     return f"https://github.com/{repo[1]}/releases/download/native-builds" if repo and platform.machine() == "aarch64" and sys.maxsize > 2**32 else None
+
+
+def sums(release):
+    """What everything the TV needs is made of, to notice files that a power cut damaged."""
+    files = [release / "server.py", *(p for folder in ("native", "box", "pi") for p in (release / folder).rglob("*"))]
+    return {str(p.relative_to(release)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file() and p.suffix != ".pyc"}
+
+
+def undamaged(release):
+    try:
+        wanted = json.loads((release / "SUMS").read_text())
+    except FileNotFoundError:
+        return True  # from before there were any
+    except (OSError, ValueError):
+        return False
+    try:
+        now = sums(release)
+        return all(now.get(name) == wanted[name] for name in wanted)
+    except OSError:
+        return False
+
+
+def best():
+    """The release to put on the TV: the current one, or if it's damaged, the best of the others."""
+    good = load("state.json").get("good")
+    try:
+        others = sorted((p for p in RELEASES.iterdir() if p.is_dir() and not p.name.startswith(".")), key=lambda p: (p.name == good, p.stat().st_mtime), reverse=True)
+    except OSError:
+        others = []
+    for release in [CURRENT.resolve(), *others]:
+        if release.is_dir() and native_ready(release) and undamaged(release):
+            return release
 
 
 def native_ready(release=None):
@@ -136,6 +317,7 @@ def add_native(archive, release, version):
                 os.fsync(out.fileno())
             fresh.chmod(0o755 if name == PROGRAM[0] else 0o644)
             os.replace(fresh, release / "native" / name)
+    (release / "SUMS").write_text(json.dumps(sums(release)))
 
 
 def playing():
@@ -257,14 +439,14 @@ def verify(folder):
 
 
 def displays():
-    return [f.parent.name for f in Path("/sys/class/drm").glob("card*-HDMI-A-*/status")
+    return [f.parent.name for f in DRM.glob("card*-HDMI-A-*/status")
             if f.read_text().strip() == "connected"]
 
 
 def dark():
     """Is the TV off, or its cable out? Only if this computer can tell."""
     try:
-        return any(Path("/sys/class/drm").glob("card*-HDMI-A-*/status")) and not displays()
+        return any(DRM.glob("card*-HDMI-A-*/status")) and not displays()
     except OSError:
         return False
 
@@ -300,6 +482,8 @@ def tv_exit():
 
 def tv_report():
     """Prefer dedicated kiosk reports, but support a rollback to legacy pages."""
+    if load("tv.json").get("with") == "native":
+        return load("alive.json")  # it says so itself: this has to work without the server, too
     page = load("kiosk-heartbeat.json")
     if not page or (page.get("version") and page["version"] != current()
                     and not (CURRENT / "box/projectm_recovery.py").is_file()):
@@ -345,7 +529,8 @@ def monitor():
     frozen = page.get("frame_age", 0) > TV_PATIENCE * 1000 and reported > booted and now - last_restart > TV_PATIENCE
     # A failed unit was started previously by the graphical session. Require
     # a retained display environment; never start the kiosk from SSH alone.
-    if failed:
+    alone = direct()
+    if failed and not alone:
         env = systemctl("show-environment").stdout
         if not any(line.startswith(("WAYLAND_DISPLAY=", "DISPLAY=")) for line in env.splitlines()):
             return
@@ -359,6 +544,15 @@ def monitor():
         if not (returned and active):
             end_projectm(why)
         old.update(restart=now, attempts=old.get("attempts", 0) + 1)
+        if alone and old["attempts"] > 2:
+            # Perhaps the graphics driver is stuck. A fresh start may help, but only once: then it's the desktop's turn.
+            before = load("rebooted.json").get("time", 0)
+            # A Pi has no clock of its own, so "before" can seem to be still to come. That counts as just now.
+            if (not before or now - before > 6 * 3600) and save("rebooted.json", {"time": now}) and ask_root("reboot"):
+                save("monitor.json", {"connected": connected})
+                return say("Still no picture. Restarting the Pi.")
+            save("monitor.json", {"connected": connected})
+            return want_desktop("Fidelity has no picture without a desktop.")
         if old["attempts"] > 3 and native_ready() and browser():
             say("The native program can't be kept going, so a browser takes over until the next version.")
             save("native-bad.json", {"bad": [*load("native-bad.json").get("bad", [])[-19:], current()]})
@@ -485,6 +679,9 @@ def update(repair=False, restarting=False):
                     "fidelity-watchdog.timer": WATCHDOG_TIMER}
         if any(not (UNITS / name).is_file() or (UNITS / name).read_text() != spec for name, spec in expected.items()):
             setup()
+    if current() and not current().startswith("preview-") and not undamaged(CURRENT.resolve()):
+        say(f"Files of {current()[:8]} are damaged. Fetching them again.")
+        repair = True
     if current() and not repair:
         try:
             go_native()
@@ -502,7 +699,7 @@ def update(repair=False, restarting=False):
             program = fetch_native(version, 20 if restarting else 120)
         except OSError as problem:
             say(f"Couldn't fetch the native program: {problem}")
-        if not program and native_ready():
+        if not program and native_ready() and (not repair or best()):
             return  # it's still being built, or GitHub is having a bad day: this version is fine meanwhile
     # A TV page that had already stopped can't change over by itself, and the new version would get the blame.
     stopped = 0 < load_time(tv_report()) < time.time() - TV_PATIENCE
@@ -689,6 +886,7 @@ def restart():
 
 def tv_start():
     """Run by the desktop when it starts: hand its display to the service."""
+    NOTE.unlink(missing_ok=True)
     systemctl("import-environment", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP")
     restart()
 
@@ -698,21 +896,34 @@ def browser():
 
 
 def tv():
-    while native_ready():
+    """Put a picture on the TV, and keep it there. It only ends when it's asked to."""
+    alone, failures = direct(), 0
+    while release := best():
         if dark():
             say("The TV is off or not connected. Waiting for it.")
             while dark():
-                time.sleep(2)
-            time.sleep(3)  # the desktop has to notice, too
+                time.sleep(1)
+            if not alone:
+                time.sleep(2)  # the desktop has to notice, too
+        began = time.monotonic()
         save("kiosk-start.json", {"time": time.time()})
-        save("tv.json", {"with": "native", "version": current()})
-        if not server_answers(current() or "", 30):
-            sys.exit("Fidelity server not ready. Retrying.")
-        result = watch_over([sys.executable, str(CURRENT.resolve() / "native/app.py"), "--service"])
+        save("tv.json", {"with": "native", "version": release.name})
+        if release.name != current():
+            say(f"{(current() or 'nothing')[:8]} is damaged. Showing {release.name[:8]} meanwhile.")
+        if not server_answers(current() or "", 1):
+            systemctl("start", "--no-block", "fidelity-web.service")  # names and lyrics can come later: the picture doesn't wait
+        result = watch_over([sys.executable, str(release / "native/app.py"), "--service"], {"FIDELITY_DIRECT": "1" if alone else "0", "FIDELITY_SAFE": str(min(failures, 2))}, alive=True)
         if result is None:
             return  # asked to stop
-        if result != CHANGED:
-            sys.exit(f"Native Fidelity stopped ({result}).")
+        if result == CHANGED:
+            failures = 0
+            continue
+        failures = 1 if time.monotonic() - began > 600 else failures + 1
+        wait = min(30, 2 ** failures)
+        say(f"Native Fidelity stopped ({result}). Starting it again in {wait} seconds.")
+        time.sleep(wait)
+    if alone:
+        return want_desktop("There is no native program that works.")
     save("tv.json", {"with": "browser", "version": current()})
     if not browser():
         sys.exit("There is no native program for this version yet, and Chromium isn't installed.")
@@ -726,7 +937,29 @@ def tv():
         sys.exit(f"Chromium exited unexpectedly ({result}).")
 
 
-def watch_over(command):
+def wait_alive(child):
+    """Like child.wait(), but it also has to say that it's alive (native/app.py does, every second)."""
+    began, silent = time.monotonic(), 0
+    try:
+        while True:
+            try:
+                return child.wait(2)
+            except subprocess.TimeoutExpired:
+                quiet = time.time() - load_time(load("alive.json"))
+                # Several times in a row, because the clock jumps when the Pi finds out what time it is.
+                silent = silent + 1 if time.monotonic() - began > 60 and not 0 <= quiet < 10 else 0
+                if silent > 5:
+                    say("Native Fidelity is frozen.")
+                    child.kill()
+                    return child.wait()
+    finally:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def watch_over(command, more={}, alive=False):
     """Keep a tiny supervisor as the service's main process. Even an exit
     code of zero is unexpected unless systemd asked us to stop: then it's None."""
     stopping, child = False, None
@@ -742,14 +975,49 @@ def watch_over(command):
 
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
-        child = subprocess.Popen(command)
+        # In a group of its own, so that nothing of it stays behind and keeps the screen.
+        child = subprocess.Popen(command, env={**os.environ, **more}, **({"start_new_session": True} if alive else {}))
         if stopping:
             stop(signal.SIGTERM, None)
-        result = child.wait()
+        result = wait_alive(child) if alive else child.wait()
         return None if stopping else result
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+
+
+def drill():
+    """Break things on purpose, one at a time, and time how long until there is a moving picture again."""
+    def pids(what):
+        done = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", what], text=True, capture_output=True)
+        return [int(p) for p in done.stdout.split() if int(p) != os.getpid()]
+
+    def drawing(after):
+        page = load("alive.json")
+        return load_time(page) > after and page.get("frame_age", 9e9) < 3000
+
+    if not drawing(time.time() - 10):
+        sys.exit("There's no native picture on the TV now, so there's nothing to break. See: fidelity status")
+    app, program, server = r"native/app\.py --service", r"native/fidelity-native", r"current/server\.py"
+    bad = 0
+    for what, how, whom in (("The drawing crashes", signal.SIGKILL, program), ("The drawing freezes", signal.SIGSTOP, program),
+                            ("Fidelity itself crashes", signal.SIGKILL, app), ("Fidelity itself freezes", signal.SIGSTOP, app), ("The server crashes", signal.SIGKILL, server)):
+        hit = pids(whom)
+        if not hit:
+            say(f"{what:26} skipped: it isn't running")
+            continue
+        for pid in hit:
+            os.kill(pid, how)
+        began = time.time()
+        time.sleep(1.5)
+        while time.time() - began < 150 and not drawing(began + 1.5):
+            time.sleep(0.2)
+        took = time.time() - began
+        good = drawing(began + 1.5)
+        bad += not good
+        say(f"{what:26} " + (f"back after {took:.0f} s" if good else "NOT BACK after 150 s"))
+        time.sleep(6)
+    sys.exit("Something didn't come back. Please send me this, and:  fidelity logs" if bad else None)
 
 
 def status():
@@ -803,6 +1071,9 @@ def status():
 
 
 def uninstall():
+    if OWN_START.is_symlink() or Path("/usr/local/lib/fidelity-help.sh").exists():
+        sys.argv[2:] = ["on"]
+        desktop()
     systemctl("disable", "--now", "fidelity-watchdog.timer", "fidelity-update.timer", "fidelity-tv.service", "fidelity-web.service")
     for name in ("fidelity-web.service", "fidelity-update.service", "fidelity-update.timer", "fidelity-tv.service", "fidelity-watchdog.service", "fidelity-watchdog.timer"):
         (UNITS / name).unlink(missing_ok=True)
@@ -903,6 +1174,10 @@ def main():
         return
     if command == "logs":
         os.execvp("journalctl", ["journalctl", "--user", "-f", "-n", "50", "-u", "fidelity-web", "-u", "fidelity-update", "-u", "fidelity-tv", "-u", "fidelity-watchdog"])
+    if command == "drill":
+        return drill()
+    if command == "desktop":
+        return desktop()
     if command == "speed":
         os.execv(sys.executable, [sys.executable, str(CURRENT / "native/app.py"), "speed"])
     if command == "objects":

@@ -35,6 +35,7 @@
 #include <poll.h>
 #include <sstream>
 #include <thread>
+#include <tuple>
 #include <unistd.h>
 
 using Clock = std::chrono::steady_clock;
@@ -146,6 +147,7 @@ public:
 
 // ---------- orders
 
+static bool owned = false; // --owned: it lives and dies with whoever started it
 static std::vector<std::string> orders() {
     static std::string waiting;
     static bool open = true;
@@ -154,7 +156,7 @@ static std::vector<std::string> orders() {
     while (open && poll(&p, 1, 0) > 0) {
         char b[4096];
         ssize_t n = read(0, b, sizeof b);
-        if (n <= 0) { open = false; break; }
+        if (n <= 0) { open = false; if (owned) stopping = 1; break; } // whoever started this is gone, and the next one needs the screen
         waiting.append(b, size_t(n));
     }
     for (size_t at; (at = waiting.find('\n')) != std::string::npos; waiting.erase(0, at + 1)) out.push_back(waiting.substr(0, at));
@@ -237,6 +239,7 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        owned = o.count("owned");
         const bool files = o.count("wav"); // drawing to files, not to a screen
         std::signal(SIGINT, [](int) { stopping = 1; });
         std::signal(SIGTERM, [](int) { stopping = 1; });
@@ -254,8 +257,19 @@ int main(int argc, char** argv) {
         SDL_DisplayMode whole{};
         if (!files && !o.count("windowed") && !SDL_GetDesktopDisplayMode(0, &whole) && whole.w > 0) w = whole.w, h = whole.h;
         if (o.count("size")) std::sscanf(o["size"].c_str(), "%dx%d", &w, &h);
-        Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI | (files ? SDL_WINDOW_HIDDEN : o.count("windowed") ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+        // With no desktop in between, the TV itself is set. More than 1080 lines would only be work: that's as fine as it draws,
+        // and a TV is good at making it bigger.
+        SDL_DisplayMode best{};
+        const bool alone = !files && !std::strcmp(SDL_GetCurrentVideoDriver(), "KMSDRM");
+        for (int i = 0; alone && i < SDL_GetNumDisplayModes(0); i++) {
+            SDL_DisplayMode m;
+            if (SDL_GetDisplayMode(0, i, &m) || m.h > 1080 || m.w > 1920 || m.refresh_rate > 61) continue;
+            if (std::make_tuple(m.refresh_rate >= 49, m.w * m.h, m.refresh_rate) > std::make_tuple(best.refresh_rate >= 49, best.w * best.h, best.refresh_rate)) best = m;
+        }
+        if (best.w && !o.count("size")) w = best.w, h = best.h;
+        Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI | (files ? SDL_WINDOW_HIDDEN : o.count("windowed") ? 0 : best.w ? SDL_WINDOW_FULLSCREEN : SDL_WINDOW_FULLSCREEN_DESKTOP);
         SDL_Window* window = SDL_CreateWindow("Fidelity", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, flags);
+        if (window && best.w) SDL_SetWindowDisplayMode(window, &best);
         SDL_GLContext context = window ? SDL_GL_CreateContext(window) : nullptr;
         if (!context) throw std::runtime_error(std::string("No graphics: ") + SDL_GetError());
         SDL_ShowCursor(SDL_DISABLE);

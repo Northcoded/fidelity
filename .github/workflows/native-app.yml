@@ -90,8 +90,34 @@ jobs:
         with:
           name: fidelity-native-arm64
           path: fidelity-native-arm64.tar.gz*
-  publish:
+  # Draws with no desktop, on the pretend screen that Linux has for tests (vkms): the same way as on a Pi, up to the graphics
+  # driver. Then everything is broken on purpose, one thing at a time.
+  screen:
     needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: fidelity-native-arm64
+      - name: A pretend screen
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" libegl1 libgles2 libgbm1 libegl-mesa0 libgl1-mesa-dri > /dev/null
+          sudo modprobe vkms
+          sleep 2
+          ls -l /dev/dri /sys/class/drm
+          sudo chmod a+rw /dev/dri/*
+      - name: A picture without a desktop
+        run: |
+          mkdir native-build && tar -xzf fidelity-native-arm64.tar.gz -C native-build
+          (sleep 12; echo quit) | SDL_VIDEODRIVER=kmsdrm SDL_AUDIODRIVER=dummy timeout 60 native-build/fidelity-native | grep -v '"ear"' | cut -c1-250 | tee said
+          grep -q '"driver":"KMSDRM"' said && grep -q '"fps":[1-9]' said
+      - name: Break it on purpose
+        run: .github/drill.sh
+  publish:
+    needs: [build, screen]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
