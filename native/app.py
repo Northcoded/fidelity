@@ -261,6 +261,7 @@ class App:
         self.stage_busy = False
         self.speeds, self.speed_at, self.stat_at = {}, time.monotonic(), time.monotonic()
         self.changed, self.checked = False, time.monotonic()
+        self.blind = False
         self.alive_at, self.dark_since, self.born = 0, None, time.monotonic()
         self.safe = int(os.environ.get("FIDELITY_SAFE") or 0)  # 1: only the cover. 2: not even that. It has to draw something
         if self.safe:
@@ -334,6 +335,10 @@ class App:
         if process is not self.process or self.quit:
             return
         now = time.monotonic()
+        if self.blind:  # the screen isn't there yet, or something else still has it: not the fault of what it draws
+            self.blind = False
+            time.sleep(2)
+            return self.start()
         if self.preset and now - self.preset_at < 20:  # it was probably this preset
             self.settings.set("bad presets", [*self.settings.get("bad presets", []), self.preset][-200:])
         self.crashes = [t for t in self.crashes if now - t < 600] + [now]
@@ -980,6 +985,11 @@ class App:
                 self.look = said
             elif "preset" in said:
                 self.preset_loaded(said)
+            elif "mic" in said and "ready" not in said:
+                self.mic = said["mic"]
+                say(f"Microphone: {self.mic}.")
+                if not self.mic.startswith("no microphone"):
+                    self.tip(f"Microphone: {self.mic}", 4)
             elif "ready" in said:
                 self.mic = said["mic"]
                 say(f"On the TV: {said['chip']}, {said['hz']} Hz. Microphone: {said['mic']}.")
@@ -987,6 +997,7 @@ class App:
                     self.tip("No microphone found. Plug it in, then choose Reconnect microphone in the menu.", 60)
             elif "problem" in said:
                 say("Native: " + said["problem"])
+                self.blind = said["problem"].startswith(("No screen", "No graphics"))
 
     def tick(self):
         now, ear = time.monotonic(), self.ear

@@ -88,7 +88,10 @@ class Microphone {
 public:
     std::string name = "no microphone";
     std::atomic<double> last{0};
+    bool chosen = false; // the one that was asked for, or a USB one: there is no better
     void open(const std::string& wanted) {
+        // The picture doesn't depend on the sound: when the computer has just started, that can be a while later.
+        if (!SDL_WasInit(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO)) { name = std::string("no microphone: ") + SDL_GetError(); return; }
         auto lower = [](std::string s) { for (auto& c : s) c = char(std::tolower(uint8_t(c))); return s; };
         int n = SDL_GetNumAudioDevices(1);
         std::string pick;
@@ -101,12 +104,13 @@ public:
         want.freq = RATE, want.format = AUDIO_F32SYS, want.channels = 1, want.samples = 512, want.callback = heard, want.userdata = this;
         written = 0; // a clip never has a gap in it
         id = SDL_OpenAudioDevice(pick.empty() ? nullptr : pick.c_str(), 1, &want, &got, 0);
+        chosen = id && !pick.empty();
         if (!id) { name = std::string("no microphone: ") + SDL_GetError(); return; }
         name = pick.empty() ? "the computer's usual microphone" : pick;
         last = seconds();
         SDL_PauseAudioDevice(id, 0);
     }
-    bool lost() const { return id && seconds() - last > 5; }
+    bool lost() const { return !id || seconds() - last > 5; }
     void close() { if (id) SDL_CloseAudioDevice(id); id = 0; }
     void feed(Listener& l, Parts& p, std::vector<float>& sounds) {
         std::vector<float> take;
@@ -247,7 +251,7 @@ int main(int argc, char** argv) {
         SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
         SDL_SetHint(SDL_HINT_APP_NAME, "Fidelity");
         SDL_SetHint(SDL_HINT_AUDIO_DEVICE_APP_NAME, "Fidelity");
-        if (SDL_Init(SDL_INIT_VIDEO | (files ? 0 : SDL_INIT_AUDIO))) throw std::runtime_error(std::string("No screen: ") + SDL_GetError());
+        if (SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(std::string("No screen: ") + SDL_GetError());
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
@@ -390,10 +394,12 @@ int main(int argc, char** argv) {
         struct { std::string name; double until = 0; std::vector<double> gaps, costs; int grains = 0; } test;
         double last = seconds(), told = last, tried = last, looked = 0, said = 0;
         double changed = last;
+        bool better = false; // perhaps there is a better microphone now
         auto change = [&](const std::string& to) { if (to == "build" || to == "lamp" || to == "liquid" || (to == "milk" && milk.open(home))) visual = to; governor.costs.clear(), sharpness.costs.clear(), changed = last; };
         while (!stopping) {
             for (SDL_Event e; SDL_PollEvent(&e);) {
                 if (e.type == SDL_QUIT) stopping = 1;
+                if (e.type == SDL_AUDIODEVICEADDED && e.adevice.iscapture && !mic.chosen) better = true; // plugged in later, or found later
                 if (e.type != SDL_KEYDOWN || e.key.repeat) continue;
                 auto k = e.key.keysym.sym;
                 static const std::map<SDL_Keycode, const char*> keys = {{SDLK_UP, "up"}, {SDLK_DOWN, "down"}, {SDLK_LEFT, "left"}, {SDLK_RIGHT, "right"}, {SDLK_RETURN, "ok"}, {SDLK_ESCAPE, "back"},
@@ -436,7 +442,13 @@ int main(int argc, char** argv) {
             dress();
             double now = seconds(), real = std::min(0.1, now - last), gap = now - last;
             last = now;
-            if (mic.lost() && now - tried > 5) tried = now, mic.close(), mic.open(o.count("mic") ? o["mic"] : "");
+            if ((mic.lost() || better) && now - tried > 5) {
+                const std::string was = mic.name;
+                tried = now, better = false, mic.close();
+                if (mic.name.rfind("no microphone", 0) == 0) SDL_QuitSubSystem(SDL_INIT_AUDIO); // it only looks for a sound system when it starts
+                mic.open(o.count("mic") ? o["mic"] : "");
+                if (mic.name != was) std::printf("{\"mic\":%s}\n", quote(mic.name).c_str()), std::fflush(stdout);
+            }
             mic.feed(listener, music.parts, sounds);
             video.tick(now, real);
             music.listen(sounds, listener);

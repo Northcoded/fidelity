@@ -45,6 +45,8 @@ main() {
   systemctl --user stop fidelity-native.service 2>/dev/null || true # the native trial, if it's on
   if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && [ -z "${SSH_CONNECTION:-}" ]; then
     python3 "$HOME/.local/bin/fidelity" tv-start
+  elif [ -L "$HOME/.config/systemd/user/default.target.wants/fidelity-tv.service" ]; then # without a desktop
+    python3 "$HOME/.local/bin/fidelity" restart
   elif systemctl --user show-environment | grep -qE '^(WAYLAND_DISPLAY|DISPLAY)='; then # over SSH, with the desktop running
     python3 "$HOME/.local/bin/fidelity" restart
     echo "Fidelity is opening on the TV. From now on it starts with the Pi and updates itself."

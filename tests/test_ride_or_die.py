@@ -154,6 +154,14 @@ class RideOrDie(unittest.TestCase):
         self.start()
         self.assertIn("releases/old/", self.picture(12)[2])
 
+    def test_frozen_launcher_child(self):
+        self.start()
+        first = self.picture(10)
+        time.sleep(7)
+        os.kill(self.app(), signal.SIGSTOP)
+        self.picture(40, 2)
+        self.assertFalse(Path(f"/proc/{first[0]}").exists())
+
     def test_nothing_works(self):
         for name in ("old", "new"):
             (self.releases / name / "native/app.py").write_text("")
@@ -187,6 +195,32 @@ class WithoutADesktop(unittest.TestCase):
                     pi.save("monitor.json", {"attempts": 2, "connected": ["HDMI-A-1"], "since": 0})
                     pi.monitor()
                     self.assertNotEqual(pi.NOTE.read_text().strip() if pi.NOTE.exists() else "", "reboot")
+
+    def test_leaving_the_desktop_and_coming_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home, did = Path(folder), []
+            with patch.multiple(pi, STATE=home, NOTE=home / "need-help", UNITS=home / "units", OWN_START=home / "units/default.target.wants/fidelity-tv.service", root=lambda *c, text=None: did.append((c, text)),
+                                ready_alone=Mock(return_value="It needs the desktop."), direct=Mock(return_value=False)), patch.object(sys, "argv", ["fidelity", "desktop", "off"]):  # fmt: skip
+                self.assertRaises(SystemExit, pi.desktop)
+                self.assertEqual(did, [])  # nothing changes when it wouldn't work
+                pi.ready_alone.return_value = None
+                pi.desktop()
+                self.assertEqual(did[-1][0], ("systemctl", "set-default", "multi-user.target"))
+                files = {c[1]: text for c, text in did if c[0] == "tee"}
+                self.assertIn(f"PathExists={home / 'need-help'}", files["/etc/systemd/system/fidelity-help.path"])
+                self.assertIn(f"fidelity-help.sh {home / 'need-help'}", files["/etc/systemd/system/fidelity-help.service"])
+                self.assertNotIn("{", "".join(t for n, t in files.items() if n.endswith((".path", ".service"))))
+                self.assertTrue(pi.OWN_START.is_symlink())
+                sys.argv[2] = "on"
+                pi.desktop()
+                self.assertFalse(pi.OWN_START.is_symlink())
+                self.assertIn((("systemctl", "set-default", "graphical.target"), None), did)
+                if shutil.which("systemd-analyze"):
+                    for name, text in files.items():
+                        if name.endswith((".path", ".service")):
+                            (home / Path(name).name).write_text(text)
+                    checked = subprocess.run(["systemd-analyze", "verify", *map(str, home.glob("fidelity-*.*"))], capture_output=True, text=True)
+                    self.assertNotIn("fidelity-", "".join(line for line in checked.stderr.splitlines(True) if "not executable" not in line and "No such file" not in line))
 
     def test_the_helper_takes_the_note_first(self):
         with tempfile.TemporaryDirectory() as folder:

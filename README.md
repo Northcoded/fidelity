@@ -18,6 +18,15 @@ curl -fsSL https://raw.githubusercontent.com/Northcoded/fidelity/main/pi/install
 
 It starts with the Pi and keeps itself up to date. If the TV is off, it waits for it. A new version comes on when the record ends, and the last one that worked comes back if it doesn't.
 
+**Only Fidelity, without the desktop.** Once it shows on the TV, this makes the Pi start straight into it, faster and with nothing else on the screen:
+
+```bash
+~/.local/bin/fidelity desktop off && sudo reboot     # "desktop on" brings the desktop back
+~/.local/bin/fidelity drill                          # breaks it on purpose, and says how fast it came back
+```
+
+It first checks that the network doesn't need the desktop. SSH keeps working. Whatever stops the picture, Fidelity tries to get it back in steps: it starts the drawing again, then in a simpler way, then an undamaged or earlier version, then it restarts the Pi once, and in the end it brings the desktop back by itself. The steps are in [`pi/fidelity.py`](pi/fidelity.py). Without a desktop there is no remote desktop (VNC) either.
+
 **What you see is the native program**, made for the Pi: see [native/README.md](native/README.md) for its visuals, your own videos, projectM presets, and 3D objects from your covers. The visuals and settings described further down belong to the browser version. That one is for other computers, and for a Pi that can't run the native program.
 
 Covers are found for you. To use your own instead, put them in `~/fidelity-covers`, named `Artist - Album (Year).jpg`.

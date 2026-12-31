@@ -131,7 +131,7 @@ class OnTheTV(unittest.TestCase):
     def test_the_tv_comes_back_when_the_drawing_keeps_stopping(self):
         out, _ = self.start("crashes").communicate(timeout=40)
         self.assertIn("keeps stopping", out)
-        self.assertEqual(len((self.home / "started").read_text().splitlines()), 4)
+        self.assertEqual(len((self.home / "started").read_text().splitlines()), 6)  # twice as it was, and then simpler and simpler
         self.assertTrue((self.home / "tv").exists())
 
     def test_the_tv_comes_back_when_the_connection_drops(self):

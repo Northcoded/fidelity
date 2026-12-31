@@ -536,7 +536,7 @@ def monitor():
             return
     problem = failed or stalled or frozen
     # Quickly at first, then less often, but never give up: nobody should have to pull the HDMI cable to get it going.
-    wait = RETRIES[min(old.get("attempts", 0), len(RETRIES) - 1)]
+    wait = TV_PATIENCE if alone else RETRIES[min(old.get("attempts", 0), len(RETRIES) - 1)]
     retry_due = not last_restart or now - last_restart > wait
     if (returned and active and now-booted > TV_PATIENCE) or (problem and retry_due):
         why = "HDMI returned" if returned and active else "Kiosk service failed" if failed else "TV page stopped responding"
@@ -939,7 +939,7 @@ def tv():
 
 def wait_alive(child):
     """Like child.wait(), but it also has to say that it's alive (native/app.py does, every second)."""
-    began, silent = time.monotonic(), 0
+    began, silent, spoke = time.monotonic(), 0, False
     try:
         while True:
             try:
@@ -947,8 +947,9 @@ def wait_alive(child):
             except subprocess.TimeoutExpired:
                 quiet = time.time() - load_time(load("alive.json"))
                 # Several times in a row, because the clock jumps when the Pi finds out what time it is.
-                silent = silent + 1 if time.monotonic() - began > 60 and not 0 <= quiet < 10 else 0
-                if silent > 5:
+                spoke = spoke or 0 <= quiet < 5 and time.monotonic() - began > 6
+                silent = silent + 1 if (spoke or time.monotonic() - began > 60) and not 0 <= quiet < 6 else 0
+                if silent > 3:
                     say("Native Fidelity is frozen.")
                     child.kill()
                     return child.wait()
@@ -1031,6 +1032,7 @@ def status():
         say("HDMI      " + (", ".join(displays()) or "no display detected"))
     except OSError:
         pass
+    say("Screen    " + ("Fidelity only, no desktop" if direct() else "on the desktop"))
     recovery = load("projectm-recovery.json")
     if recovery.get("last_fault"):
         fault = recovery["last_fault"]
