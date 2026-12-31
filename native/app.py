@@ -38,6 +38,8 @@ STATE = Path(os.environ.get("FIDELITY_STATE", Path.home() / ".local/share/fideli
 COVERS = Path(os.environ.get("FIDELITY_COVERS", Path.home() / "fidelity-covers"))
 VIDEOS = Path(os.environ.get("FIDELITY_VIDEOS", Path.home() / "fidelity-videos"))
 RELEASE = (HERE.parent / "VERSION").read_text().strip() if "--service" in sys.argv and (HERE.parent / "VERSION").is_file() else None  # part of an installed Fidelity, and not a trial
+DRM = Path(os.environ.get("FIDELITY_DRM", "/sys/class/drm"))
+RUN = Path(os.environ.get("FIDELITY_RUN") or Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "fidelity")  # in memory
 SERVER = "http://127.0.0.1:" + os.environ.get("FIDELITY_PORT", "8080")
 TV = "fidelity-tv.service"
 VISUALS = (("living-build", "Your cover", "build"), ("lavalamp", "Lava lamp", "lamp"), ("liquid", "Liquid", "liquid"), ("projectm", "projectM", "milk"))  # what phones call it, its name, and what fidelity-native calls it
@@ -50,6 +52,15 @@ local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 def say(text=""):
     print(text, flush=True)
+
+
+def dark():
+    """Is the TV off, or its cable out? Only if this computer can tell."""
+    try:
+        found = [f.read_text().strip() for f in DRM.glob("card*-HDMI-A-*/status")]
+    except OSError:
+        return False
+    return bool(found) and "connected" not in found
 
 
 def installed():
@@ -123,6 +134,10 @@ def object_of(record):
 def desktop():
     """Where the TV's desktop is. From SSH that has to be looked up."""
     env = dict(os.environ)
+    if env.get("FIDELITY_DIRECT") == "1":  # there is none: pi/fidelity.py says that the screen is all ours
+        for key in ("WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"):
+            env.pop(key, None)
+        return {**env, "SDL_VIDEODRIVER": env.get("SDL_VIDEODRIVER", "kmsdrm")}
     for line in systemctl("show-environment").stdout.splitlines():
         key, _, value = line.partition("=")
         if key in ("WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR"):
@@ -246,6 +261,11 @@ class App:
         self.stage_busy = False
         self.speeds, self.speed_at, self.stat_at = {}, time.monotonic(), time.monotonic()
         self.changed, self.checked = False, time.monotonic()
+        self.blind = False
+        self.alive_at, self.dark_since, self.born = 0, None, time.monotonic()
+        self.safe = int(os.environ.get("FIDELITY_SAFE") or 0)  # 1: only the cover. 2: not even that. It has to draw something
+        if self.safe:
+            self.crashes = [time.monotonic()]
         self.wearing, self.depth_busy, self.depth_problem = None, threading.Lock(), ""
         self.video, self.playing, self.video_at = None, None, 0
         self.maker_at, self.making, self.sure_until = time.monotonic() + 90, {}, 0
@@ -272,14 +292,17 @@ class App:
 
     def start(self):
         self.sent = {}
-        milk = self.visual[2] == "milk"
-        command = [str(self.program), "--visual", "build" if milk else self.visual[2]]  # projectM comes on with its first preset
-        cover = self.record and picture(self.record.get("cover")) or last_cover()
+        milk = self.visual[2] == "milk" and not self.safe
+        self.stat, self.stat_at, self.born = {}, time.monotonic(), time.monotonic()
+        command = [str(self.program), "--owned", "--visual", "build" if milk or self.safe else self.visual[2]]  # projectM comes on with its first preset
+        cover = None if self.safe > 1 else self.record and picture(self.record.get("cover")) or last_cover()
+        if self.safe:
+            command += ["--grains", "30000"]
         if cover:
             command += ["--cover", str(cover)]
-            if deep := self.depth_of(cover):
+            if (deep := self.depth_of(cover)) and not self.safe:
                 command += ["--depth", str(deep)]
-            if thing := object_of(self.record):
+            if (thing := object_of(self.record)) and not self.safe:
                 command += ["--object", str(thing)]
         room = self.settings.get("room", load(STATE / "heartbeat.json", {}).get("room"))
         if isinstance(room, (int, float)):
@@ -312,10 +335,17 @@ class App:
         if process is not self.process or self.quit:
             return
         now = time.monotonic()
+        if self.blind:  # the screen isn't there yet, or something else still has it: not the fault of what it draws
+            self.blind = False
+            time.sleep(2)
+            return self.start()
         if self.preset and now - self.preset_at < 20:  # it was probably this preset
             self.settings.set("bad presets", [*self.settings.get("bad presets", []), self.preset][-200:])
         self.crashes = [t for t in self.crashes if now - t < 600] + [now]
-        if len(self.crashes) > 3:
+        if len(self.crashes) > 1:  # not what it was doing, then
+            self.safe = min(2, len(self.crashes) - 1)
+            say(f"Starting it in a simpler way ({self.safe}).")
+        if len(self.crashes) > 5:
             say("The drawing program keeps stopping.")
             self.quit = self.gave_up = True
         else:
@@ -399,7 +429,8 @@ class App:
 
     def wear(self, file):
         self.wearing = file
-        deep, thing = self.depth_of(file), file and object_of(self.record)
+        file = None if self.safe > 1 else file
+        deep, thing = (None, None) if self.safe else (self.depth_of(file), file and object_of(self.record))
         self.order("cover", file, deep or "", thing or "") if deep or thing else self.order(f"cover {file or ''}")
         self.look_deeper()
 
@@ -522,7 +553,7 @@ class App:
     def play_video(self):
         f, now, place = self.follow, time.monotonic(), CHOICES["Videos"].index(self.choice("Videos")) + 1
         at = f.position() if f and f.song else None
-        on = self.video and self.ear.music and at is not None and place < 3 and self.visual[2] == "build"
+        on = self.video and not self.safe and self.ear.music and at is not None and place < 3 and self.visual[2] == "build"
         if on and not shutil.which("ffmpeg"):
             self.video = None
             return self.tip("Your videos need ffmpeg:  sudo apt install ffmpeg", 10)
@@ -954,6 +985,11 @@ class App:
                 self.look = said
             elif "preset" in said:
                 self.preset_loaded(said)
+            elif "mic" in said and "ready" not in said:
+                self.mic = said["mic"]
+                say(f"Microphone: {self.mic}.")
+                if not self.mic.startswith("no microphone"):
+                    self.tip(f"Microphone: {self.mic}", 4)
             elif "ready" in said:
                 self.mic = said["mic"]
                 say(f"On the TV: {said['chip']}, {said['hz']} Hz. Microphone: {said['mic']}.")
@@ -961,6 +997,7 @@ class App:
                     self.tip("No microphone found. Plug it in, then choose Reconnect microphone in the menu.", 60)
             elif "problem" in said:
                 say("Native: " + said["problem"])
+                self.blind = said["problem"].startswith(("No screen", "No graphics"))
 
     def tick(self):
         now, ear = time.monotonic(), self.ear
@@ -985,6 +1022,7 @@ class App:
             if self.settings.get("history", False):
                 self.plays.tick(now, self.follow.verified, self.follow.album, ear.music and ear.db >= ear.floor + 6)
 
+        self.mind_the_picture(now)
         if RELEASE and now - self.checked > 5:
             self.checked, new = now, installed()
             # A new version waits for the record to end. Work in progress (./dev tv) doesn't.
@@ -998,6 +1036,36 @@ class App:
                 self.make_objects()
         if self.visual[2] == "milk" and self.ear.music and now - self.preset_at > 60 and not self.menu:
             self.change_preset()
+
+    def mind_the_picture(self, now):
+        """Is there one, and does it move? This comes before everything else."""
+        if self.safe and self.crashes and now - self.crashes[-1] > 600 and not self.ear.music:
+            say("It has been fine for ten minutes. Back to normal.")
+            self.safe, self.crashes = 0, []
+            self.sent.pop("visual", None)
+            self.choose(self.visual)
+        if RELEASE and dark():
+            self.dark_since = self.dark_since or now
+            if now - self.dark_since > 10:  # not when it only changes inputs
+                say("The TV went off.")
+                self.quit = self.changed = True  # pi/fidelity.py waits for it, and starts afresh
+            return
+        self.dark_since = None
+        frozen = now - self.stat_at
+        if frozen > (45 if now - self.born < 60 and not self.stat else 10) and self.process.poll() is None:  # the first picture takes a while
+            say(f"No new picture for {frozen:.0f} seconds. Starting the drawing again.")
+            self.stat_at = now
+            self.process.kill()  # hear() notices, and ended() does the rest
+        if RELEASE and now - self.alive_at > 1 and self.stat:
+            self.alive_at = now
+            try:
+                RUN.mkdir(parents=True, exist_ok=True)
+                fresh = RUN / "alive.new"
+                fresh.write_text(json.dumps({"time": time.time(), "version": RELEASE, "frame_age": round(frozen * 1000), "fps": round(self.stat.get("fps", 0)), "scene": "native-" + self.visual[2],
+                                             "height": self.stat.get("height"), "safe": self.safe, "idle": self.idle(), "music": self.ear.music, "mic": self.mic, "sound": round(self.ear.db), "room": round(self.ear.floor)}))
+                fresh.replace(RUN / "alive.json")
+            except OSError as problem:
+                say(f"Couldn't say that it's alive: {problem}")
 
     def run(self):
         self.start()

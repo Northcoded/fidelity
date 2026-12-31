@@ -14,7 +14,7 @@ class Monitor(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         for name, value in (("STATE", Path(folder.name)), ("current", Mock(return_value="release")),
-                            ("displays", Mock(return_value=["HDMI-A-1"])), ("end_projectm", Mock()),
+                            ("displays", Mock(return_value=["HDMI-A-1"])), ("RUN", Path(folder.name) / "run"), ("direct", Mock(return_value=False)), ("end_projectm", Mock()),
                             ("systemctl", Mock(return_value=Mock(returncode=0, stdout="WAYLAND_DISPLAY=wayland-0")))):
             patcher = patch.object(pi, name, value)
             patcher.start()
