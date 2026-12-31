@@ -510,7 +510,8 @@ int main(int argc, char** argv) {
         std::vector<double> gaps, costs, gpuTimes, drawTimes, swaps, commands;
         double presetMs = 0, transitionMs = 0;
         int transitions = 0, misses = 0, stalled = 0;
-        bool canvasValid = false;
+        Target directCache;
+        const Target* lastScene = nullptr;
         struct { std::string name; double until = 0; std::vector<double> gaps, costs; int grains = 0; } test;
         double last = seconds(), told = last, tried = last, looked = 0, said = 0;
         double changed = last, presented = last;
@@ -524,9 +525,9 @@ int main(int argc, char** argv) {
             if (to == "build" || to == "lamp" || to == "liquid" || (to == "milk" && milk.open(home))) visual = to;
             governor.costs.clear(), sharpness.costs.clear();
             if (visual == from) return;
-            if (canvasValid && !overlay.idle() && last > started + 3) {
+            if (lastScene && !overlay.idle() && last > started + 3) {
                 const double copyAt = seconds();
-                if (melt.remember(canvas)) {
+                if (melt.remember(*lastScene)) {
                     melt.begin(visual == "build", music.gentle);
                     transitionMs = (seconds() - copyAt) * 1000;
                     ++transitions;
@@ -621,8 +622,9 @@ int main(int argc, char** argv) {
             SDL_GL_GetDrawableSize(window, &w, &h);
             if (w <= 0 || h <= 0) { SDL_Delay(50); continue; }
             int tall = lines > 0 ? int(lines) : std::min(h, visual == "liquid" ? sharpness.tall : visual == "milk" ? dairy.tall : visual == "lamp" ? wick.tall : 1080), broad = int(std::round(double(w) / h * tall));
-            canvas.size(broad, tall, GL_RGBA8, GL_UNSIGNED_BYTE, true);
-            Screen to{canvas.frame, broad, tall};
+            const bool direct = tall == h && visual != "milk";
+            if (!direct) canvas.size(broad, tall, GL_RGBA8, GL_UNSIGNED_BYTE, true);
+            Screen to = direct ? Screen{0, w, h} : Screen{canvas.frame, broad, tall};
             // Now and then, time one picture from start to finish. Waiting for it costs a little, so not every one.
             const bool resting = overlay.idle(); // only a clock: nothing else needs drawing, and not often
             bool timing = !resting && !melt.on() && now - looked > (now - changed < 20 ? 0.5 : 1.5); // it settles soon
@@ -638,11 +640,22 @@ int main(int argc, char** argv) {
             else build.draw(to, music);
             if (!resting) {
                 melt.draw(to, real);
-                canvasValid = true;
-                glBindFramebuffer(GL_READ_FRAMEBUFFER, canvas.frame);
-                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-                glBlitFramebuffer(0, 0, broad, tall, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-            } else canvasValid = false;
+                if (direct) {
+                    // Preserve the direct-render fast path. Only a small GPU copy
+                    // is kept, before text/menu; don't create a full-size extra pass.
+                    const int ch = std::min(h, 540), cw = std::max(1, int(double(w) / h * ch));
+                    directCache.size(cw, ch, GL_RGBA8, GL_UNSIGNED_BYTE, false);
+                    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+                    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, directCache.frame);
+                    glBlitFramebuffer(0, 0, w, h, 0, 0, cw, ch, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                    lastScene = &directCache;
+                } else {
+                    lastScene = &canvas;
+                    glBindFramebuffer(GL_READ_FRAMEBUFFER, canvas.frame);
+                    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+                    glBlitFramebuffer(0, 0, broad, tall, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                }
+            } else lastScene = nullptr;
             // Text/menu sit on the output, not on the cached scene, at TV resolution.
             overlay.draw({0, w, h}, now, real, visual == "build");
             if (!resting) gpu.end();
