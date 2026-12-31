@@ -44,7 +44,6 @@ SERVER = "http://127.0.0.1:" + os.environ.get("FIDELITY_PORT", "8080")
 TV = "fidelity-tv.service"
 VISUALS = (("living-build", "Your cover", "build"), ("lavalamp", "Lava lamp", "lamp"), ("liquid", "Liquid", "liquid"), ("projectm", "projectM", "milk"))  # what phones call it, its name, and what fidelity-native calls it
 CHOICES = {"Motion": ("Full", "Gentle"), "Now playing": ("Automatic", "Periodic", "Always", "Minimal"), "Idle": ("Clock", "Black", "Visual"), "Videos": ("In the cover", "Behind the cover", "Off")}
-SECTIONS = ("Visuals", "Now playing", "Listening", "System")
 SIDES = "ABCDEFGH"
 KEYS = ("up", "down", "left", "right", "ok", "back", "menu", "info", "lyrics")
 local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -253,10 +252,10 @@ class App:
         self.allowed, self.naming_problem = False, ""
         self.follow = self.record = None
         self.sides, self.plays = Sides(self.settings), Plays(lambda event: self.work(lambda: ask("/api/listens", event)))
-        self.lines, self.line = [], None
+        self.lines, self.sung = [], (False, 0, 0)
         self.was_music, self.quiet_since, self.song_at, self.recalled = False, time.monotonic(), -1e9, -1e9
         self.awake, self.asking = time.monotonic() + 15, False
-        self.menu, self.section, self.row, self.inside, self.menu_until = False, SECTIONS[0], "", False, 0
+        self.menu, self.page, self.row, self.menu_until = False, "", "", 0
         self.code_until, self.choosing, self.albums = 0, False, None
         self.told, self.told_at, self.beat_at = "", 0, 0
         self.stage_busy = False
@@ -293,7 +292,7 @@ class App:
             pass  # it's gone; listen() will say so
 
     def start(self):
-        self.sent = {}
+        self.sent, self.sung = {}, (False, 0, 0)
         milk = self.visual[2] == "milk" and not self.safe
         self.stat, self.stat_at, self.born = {}, time.monotonic(), time.monotonic()
         command = [str(self.program), "--owned", "--visual", "build" if milk or self.safe else self.visual[2]]  # projectM comes on with its first preset
@@ -409,7 +408,7 @@ class App:
             self.side_told = True
 
     def start_naming(self):
-        self.follow, self.record, self.lines, self.line = None, None, [], None
+        self.follow, self.record, self.lines = None, None, []
         self.plays.clear()
         if not self.allowed:
             return
@@ -730,78 +729,78 @@ class App:
             return change
 
         at, side = VISUALS.index(self.visual), self.sides.read()
+        # The first word says where it is: in the menu itself, or behind one of its rows.
+        this, more = "This record", "Settings"
         rows = [
-            ("Visuals", "Visual", self.visual[1], None, lambda by: self.choose(VISUALS[(at + by) % len(VISUALS)])),
-            *([("Visuals", "Preset", self.preset_name if self.preset is not None else "Loading", None, self.change_preset)] if self.visual[2] == "milk" else []),
-            ("Visuals", "Motion", self.choice("Motion"), None, step("Motion")),
-            ("Visuals", "React to drops", None, not self.settings.get("chill"), self.flip_chill),
-            ("Visuals", "Real depth", None, self.settings.get("depth", True), self.flip_depth),
-            ("Visuals", "Your videos", self.choice("Videos"), None, step("Videos")),
-            *([("Visuals", "Video timing", f"{self.settings.get('video timing', {}).get(self.video_key(), 0):+.2f} s", None, self.move_video)] if self.video and self.follow and self.follow.song else []),
-            ("Now playing", "Now playing", self.choice("Now playing"), None, step("Now playing")),
-            ("Now playing", "Lyrics", None, self.settings.get("lyrics", True), flip("lyrics", True)),
+            ("", "Visual", self.visual[1], None, lambda by: self.choose(VISUALS[(at + by) % len(VISUALS)])),
+            *([("", "Preset", self.preset_name if self.preset is not None else "Loading", None, self.change_preset)] if self.visual[2] == "milk" else []),
+            ("", "Lyrics", None, self.settings.get("lyrics", True), flip("lyrics", True)),
+            ("", "Info card", self.choice("Now playing"), None, step("Now playing")),
         ]
-        if self.follow:
+        about = []
+        if self.follow and self.record:
             name = "Changing" if self.choosing else self.follow.album["album"] if self.follow.album else "Finding out" if self.ear.music else "Nothing playing"
-            rows.append(("Now playing", "Album", name, None, self.change_album))
+            about.append((this, "Album", name, None, self.change_album))
         if self.record and side:
-            rows.append(("Now playing", "Side starts here", f"Side {side[0]}{'?' if side[1] else ''}", None, self.sides.mark))
+            about.append((this, "Side starts here", f"Side {side[0]}{'?' if side[1] else ''}", None, self.sides.mark))
         if self.record and self.record.get("artist") and objects.KEYS.exists() and not object_of(self.record):
             busy = self.making and objects.key_of(self.making) == objects.key_of(self.record)
-            rows.append(("Now playing", "Making a 3D object" if busy else "Make 3D object", None, None, (lambda by: None) if busy else self.pick_object))
-        return [*rows,
-            ("Listening", "Name my records", None, bool(self.allowed), lambda by: self.allow(not self.allowed)),
-            ("Listening", "Only move to music", None, self.settings.get("careful", True), self.flip_careful),
-            ("Listening", "Listening history", None, self.settings.get("history", False), flip("history", False)),
-            ("Listening", "Reconnect microphone", None, None, lambda by: (self.order("mic"), self.tip("Reconnecting the microphone", 2.5))),
-            ("System", "Idle", self.choice("Idle"), None, step("Idle")),
-            ("System", "Phone remote", None, None, lambda by: self.invite()),
-            ("System", "Details", None, self.settings.get("details", False), flip("details", False)),
-            *([] if RELEASE else [("System", "Web version", None, None, lambda by: setattr(self, "quit", True))]),
+            about.append((this, "Making a 3D object" if busy else "Make 3D object", None, None, (lambda by: None) if busy else self.pick_object))
+        if self.video and self.follow and self.follow.song:
+            about.append((this, "Video timing", f"{self.settings.get('video timing', {}).get(self.video_key(), 0):+.2f} s", None, self.move_video))
+        return [*rows, *about,
+            *([("", this, self.record["album"], None, None)] if about else []),
+            ("", "Phone remote", None, None, lambda by: self.invite()),
+            ("", more, None, None, None),
+            (more, "Motion", self.choice("Motion"), None, step("Motion")),
+            (more, "React to drops", None, not self.settings.get("chill"), self.flip_chill),
+            (more, "Real depth", None, self.settings.get("depth", True), self.flip_depth),
+            (more, "Your videos", self.choice("Videos"), None, step("Videos")),
+            (more, "Name my records", None, bool(self.allowed), lambda by: self.allow(not self.allowed)),
+            (more, "Only move to music", None, self.settings.get("careful", True), self.flip_careful),
+            (more, "Listening history", None, self.settings.get("history", False), flip("history", False)),
+            (more, "When it's quiet", self.choice("Idle"), None, step("Idle")),
+            (more, "Reconnect microphone", None, None, lambda by: (self.order("mic"), self.tip("Reconnecting the microphone", 2.5))),
+            (more, "Details", None, self.settings.get("details", False), flip("details", False)),
+            *([] if RELEASE else [(more, "Web version", None, None, lambda by: setattr(self, "quit", True))]),
         ]  # fmt: skip
 
     def open_menu(self, on=True):
-        self.menu, self.inside = on, False
+        self.menu, self.page, self.row = on, "", ""
         self.menu_until = time.monotonic() + 30
 
     def menu_state(self):
         rows = self.rows()
-        sections = [s for s in SECTIONS if any(r[0] == s for r in rows)]
-        if self.section not in sections:
-            self.section = sections[0]
-        here = [r for r in rows if r[0] == self.section]
+        here = [r for r in rows if r[0] == self.page]
+        if not here:  # that record is over
+            self.page = ""
+            here = [r for r in rows if not r[0]]
         row = next((r for r in here if r[1] == self.row), here[0])
         self.row = row[1]
-        return sections, here, row
+        return here, row
 
     def menu_key(self, key):
         self.menu_until = time.monotonic() + 30
-        sections, here, row = self.menu_state()
-        if key == "menu" or (key == "back" and not self.inside):
+        here, row = self.menu_state()
+        if key == "menu" or (key == "back" and not self.page):
             self.open_menu(False)
         elif key == "back":
-            self.inside = False
+            self.page, self.row = "", self.page
         elif key in ("up", "down"):
-            by = 1 if key == "down" else -1
-            if self.inside:
-                self.row = here[(here.index(row) + by) % len(here)][1]
-            else:
-                self.section, self.row = sections[(sections.index(self.section) + by) % len(sections)], ""
-        elif key in ("left", "right", "ok"):
-            if not self.inside:
-                self.inside = True
-            elif key == "ok" or row[2] is not None or row[3] is not None:  # only OK presses buttons
-                row[4](-1 if key == "left" else 1)
+            self.row = here[(here.index(row) + (1 if key == "down" else -1)) % len(here)][1]
+        elif row[4] is None:  # there is more behind it
+            if key in ("ok", "right"):
+                self.page, self.row = row[1], ""
+        elif key in ("left", "right", "ok") and (key == "ok" or row[2] is not None or row[3] is not None):  # only OK presses buttons
+            row[4](-1 if key == "left" else 1)
 
     def draw_menu(self):
         if not self.menu:
             return self.show("menu", 0)
-        sections, here, _ = self.menu_state()
-        caption = f"{self.visual[1]}  ·  {'Listening' if self.ear.music else 'Quiet'}"
-        feet = ("↑ ↓  Select    ← →  Change    OK  Confirm", "Back  Sections") if self.inside else ("↑ ↓  Section    OK  Open", "Back  Close")
-        sep = "\x1f"
-        self.show("menu", 1, caption, *feet, int(self.inside), *(sep.join(("s", s, str(int(s == self.section)))) for s in sections),
-                  *(sep.join(("r", name, value or "", "toggle" if on is not None else "step" if value is not None else "action", str(int(bool(on))), str(int(name == self.row)))) for _, name, value, on, _ in here))  # fmt: skip
+        here, _ = self.menu_state()
+        kind = lambda value, on, act: "open" if act is None else "toggle" if on is not None else "step" if value is not None else "action"  # noqa: E731
+        self.show("menu", 1, self.page or "Menu", "Listening" if self.ear.music else "Quiet", "↑ ↓  Move    ← →  Change    OK  Open", "Back  Menu" if self.page else "Back  Close",
+                  *("\x1f".join(("r", name, value or "", kind(value, on, act), str(int(bool(on))), str(int(name == self.row)))) for _, name, value, on, act in here))  # fmt: skip
 
     def tip(self, text, seconds=4):
         self.order("tip", text, seconds)
@@ -866,7 +865,7 @@ class App:
             if found := next((v for v in VISUALS if v[0] == sent.get("id")), None):
                 self.choose(found)
         elif what == "row":
-            if row := next((r for r in self.rows() if r[1] == sent.get("name") and r[1] != "Phone remote"), None):
+            if row := next((r for r in self.rows() if r[1] == sent.get("name") and r[1] != "Phone remote" and r[4]), None):
                 row[4](-1 if sent.get("by") == -1 else 1)
         elif what == "names" and self.asking:
             self.answer(bool(sent.get("allowed")))
@@ -907,15 +906,13 @@ class App:
         else:
             self.show("card", 0, "", "", "")
         at = self.follow.position() if self.follow else None
-        lines, i = self.lines, -1
-        if at is None or not lines or not self.ear.music or not self.settings.get("lyrics", True) or at > lines[-1]["at"] + 12:
-            self.show("sing", "", "")
-        else:
-            while i + 1 < len(lines) and lines[i + 1]["at"] <= at + 0.25:
-                i += 1
-            text = [line["text"] or "♪" for line in lines]
-            # Nothing until the first line is near: an introduction is for listening to.
-            self.show("sing", text[i] if i >= 0 else "", text[i + 1] if i + 1 < len(text) and (i >= 0 or lines[0]["at"] - at < 6) else "")
+        self.show("lyrics", *(f"{line['at']}\x1f{line['text']}" for line in self.lines))
+        # It keeps time by itself. It's told where the record is when that changes, and now and then.
+        on = at is not None and bool(self.lines) and self.ear.music and self.settings.get("lyrics", True)
+        told, then, where = self.sung
+        if on != told or (on and (now - then > 2 or abs(where + now - then - at) > 0.15)):
+            self.sung = (on, now, at or 0)
+            self.order("sing", int(on), round((at or 0), 2))
         idle = self.idle()
         self.show("idle", int(idle), time.strftime("%H:%M") if self.choice("Idle") == "Clock" else "")
         if self.settings.get("details", False):
@@ -936,7 +933,7 @@ class App:
             "record": r and {"title": r.get("track") or r["album"], "artist": r["artist"], "album": r["album"], "year": r.get("year"), "cover": r.get("cover")},
             "diagnostics": f"{self.stat.get('fps', 0):.0f} fps · {self.stat.get('height', 0)}p" if self.settings.get("details") else None,
             "visual": self.visual[0], "visuals": [{"id": v[0], "name": v[1]} for v in VISUALS],
-            "rows": [{"name": n, "value": v or ("On" if on else "Off" if on is not None else None), **({"on": on} if on is not None else {})} for _, n, v, on, _ in self.rows() if n not in ("Visual", "Album", "Phone remote", "Web version")],
+            "side": self.side(), "rows": [{"name": n, "group": group, "value": v or ("On" if on else "Off" if on is not None else None), **({"on": on} if on is not None else {})} for group, n, v, on, act in self.rows() if act and n not in ("Visual", "Album", "Phone remote", "Web version")],
             "named": bool(f and f.album), "albums": {"here": f.album["id"], "list": self.albums[1]} if self.albums and f and f.song and f.album and f.song["title"] == self.albums[0] else None,
         }  # fmt: skip
 

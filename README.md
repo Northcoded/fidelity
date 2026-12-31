@@ -36,9 +36,9 @@ Covers are found for you. To use your own instead, put them in `~/fidelity-cover
 | Left, Right | Change the visual |
 | Up, Down, OK | Open the menu: album, lyrics, details and more |
 | Blue or subtitle button, or L on a keyboard | Lyrics on or off |
-| Back | Return to sections, then close the menu |
+| Back | Return to the menu, then close it |
 
-Settings are grouped into **Visuals**, **Now playing**, **Listening** and **System**. Use Up or Down to choose a section and OK to enter it. Use Left or Right to change a setting. Menu closes the panel immediately. The panel closes after 30 seconds without input.
+The menu has what you change most: the visual, lyrics and the info card. **This record** has its album and side, and **Settings** has the rest. Use Up or Down to choose, Left or Right to change, and OK to open. Menu closes the panel immediately. The panel closes after 30 seconds without input.
 
 **Themes** give each kind of music its own lettering, pace and choice of visuals: jazz, soul, rock, electronic, hip-hop and acoustic. Fidelity picks one from the record, or you can choose in the menu. The colours always come from the cover.
 
@@ -82,7 +82,7 @@ Run `~/.local/bin/fidelity doctor` during playback. It samples process CPU for o
 
 Frame times cover the last 180 sampled drawing intervals across visuals. Remote timing starts when Chromium receives the HDMI-CEC event and ends at its next animation callback. It excludes TV transmission, server transport and final screen presentation. The TV refreshes the report every ten seconds.
 
-Microphone capture uses AudioWorklet when available, with a ScriptProcessor fallback. The browser discards interrupted recognition clips and retries stalled, disconnected or persistently muted streams. A very low level for 30 seconds can also mean a quiet room. If a record is playing, use **Listening → Reconnect microphone** to reopen capture. This leaves system audio services alone.
+Microphone capture uses AudioWorklet when available, with a ScriptProcessor fallback. The browser discards interrupted recognition clips and retries stalled, disconnected or persistently muted streams. A very low level for 30 seconds can also mean a quiet room. If a record is playing, use **Settings → Reconnect microphone** to reopen capture. This leaves system audio services alone.
 
 ### Daily performance history
 

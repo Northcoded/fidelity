@@ -5,6 +5,7 @@
 #include "cover.h"
 #include "gl.h"
 #include <fstream>
+#include <future>
 #include <list>
 #include <sstream>
 
@@ -70,12 +71,37 @@ class Overlay {
         return x;
     }
     // A line of text as a picture: red says where the letters are, green the same but blurred, for a shadow.
+    static std::string named(Face face, double real, const std::string& s) { return std::to_string(face) + " " + std::to_string(int(real * 4)) + " " + s; }
     Line& line(Face face, double size, const std::string& s) {
         double real = size * scale;
-        auto [found, fresh] = lines.try_emplace(std::to_string(face) + " " + std::to_string(int(real * 4)) + " " + s);
-        Line& l = found->second;
+        auto name = named(face, real, s);
+        if (auto found = lines.find(name); found != lines.end()) return found->second.used = frame, found->second;
+        return keep(name, drawn(face, real, s));
+    }
+    // The same, but drawn on the side: big letters take a Pi longer than one picture lasts. Nothing until it's there, so ask early.
+    using Drawn = std::pair<Line, std::vector<uint8_t>>;
+    std::map<std::string, std::future<Drawn>> coming;
+    Line* soon(Face face, double size, const std::string& s) {
+        double real = size * scale;
+        auto name = named(face, real, s);
+        if (auto found = lines.find(name); found != lines.end()) return found->second.used = frame, &found->second;
+        for (auto i = coming.begin(); i != coming.end();) {
+            if (i->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) { ++i; continue; }
+            keep(i->first, i->second.get());
+            i = coming.erase(i);
+        }
+        if (auto found = lines.find(name); found != lines.end()) return &found->second;
+        if (coming.empty()) coming.emplace(name, std::async(std::launch::async, [this, face, real, s] { return drawn(face, real, s); }));
+        return nullptr;
+    }
+    Line& keep(const std::string& name, Drawn&& d) {
+        Line& l = lines[name] = d.first;
         l.used = frame;
-        if (!fresh) return l;
+        l.picture = texture(GL_RG8, l.w, l.h, GL_RG, GL_UNSIGNED_BYTE, d.second.data());
+        return l;
+    }
+    Drawn drawn(Face face, double real, const std::string& s) {
+        Line l;
         auto text = letters(s);
         int pad = int(std::ceil(real * 0.3)) + 2;
         l.wide = float(measure(face, real, s));
@@ -99,8 +125,7 @@ class Overlay {
             x += step;
         }
         blur(px, l.w, l.h, std::max(1, int(real * 0.09)));
-        l.picture = texture(GL_RG8, l.w, l.h, GL_RG, GL_UNSIGNED_BYTE, px.data());
-        return l;
+        return {l, std::move(px)};
     }
     static void blur(std::vector<uint8_t>& px, int w, int h, int R) {
         std::vector<float> a(size_t(w) * h), b(a.size());
@@ -145,7 +170,15 @@ class Overlay {
         place(pane, x, y, w, h);
         look(0, behind.colour);
         glUniform2f(pane["size"], float(w * scale), float(h * scale)), glUniform2f(pane["screen"], float(W), float(H));
-        pane.set("t", 0), pane.set("round_", round * scale), pane.set("line", std::max(1.0, 1.5 * scale)), pane.set("a", fade);
+        pane.set("t", 0), pane.set("round_", round * scale), pane.set("line", std::max(1.0, 1.5 * scale)), pane.set("a", fade), pane.set("soft", 0.0);
+        quad();
+    }
+    // The same glass without an edge: it fades out into the picture, over this many points.
+    void mist(double x, double y, double w, double h, double soft) {
+        place(pane, x, y, w, h);
+        look(0, behind.colour);
+        glUniform2f(pane["size"], float(w * scale), float(h * scale)), glUniform2f(pane["screen"], float(W), float(H));
+        pane.set("t", 0), pane.set("round_", soft * scale), pane.set("line", 0.0), pane.set("a", fade * 0.94), pane.set("soft", soft * scale);
         quad();
     }
     // Only when there is glass to see: a small copy of the picture, blurred twice. Nobody sees that it's a few pictures late,
@@ -191,9 +224,22 @@ class Overlay {
         words.use();
         glUniform4f(words["at"], float(px / W * 2 - 1), float(1 - py / H * 2), float(l.w * 2.0 / W), float(-l.h * 2.0 / H));
         look(0, l.picture);
-        words.set("t", 0), words.set("shadow", shadow);
+        words.set("t", 0), words.set("shadow", shadow), words.set("lit", 2.0);
         glUniform4f(words["c"], c.r, c.g, c.b, float(c.a * fade));
         quad();
+    }
+    // A row of the lyrics: any size, and lit from the left up to a point. False if it isn't drawn yet.
+    bool sing(double size, const std::string& s, double x, double y, double zoom, Colour c, Colour unlit, double lit, double shadow) {
+        Line* l = soon(STRONG, size, s);
+        if (!l || std::max(c.a, unlit.a) * fade < 0.004) return l;
+        double px = x * scale + dx + l->left * zoom, py = y * scale + dy + l->top * zoom;
+        words.use();
+        glUniform4f(words["at"], float(px / W * 2 - 1), float(1 - py / H * 2), float(l->w * zoom * 2 / W), float(-l->h * zoom * 2 / H));
+        look(0, l->picture);
+        words.set("t", 0), words.set("shadow", shadow), words.set("lit", lit);
+        glUniform4f(words["c"], c.r, c.g, c.b, float(c.a * fade)), glUniform4f(words["unlit"], unlit.r, unlit.g, unlit.b, float(unlit.a * fade));
+        quad();
+        return true;
     }
     std::string cut(Face face, double size, const std::string& s, double most) { // too long: with three dots
         if (measure(face, size, s) <= most) return s;
@@ -234,13 +280,16 @@ class Overlay {
         }
     };
     struct Row { std::string name, value, kind; bool on, here; };
-    Swap card, sung;
-    bool cardOn = false, menuOn = false, codeOn = false, tipOn = false, inside = false, idleOn = false;
+    Swap card;
+    struct Verse { double at; std::string text; std::vector<std::string> rows; double wide = 0; }; // no text: a while without singing
+    std::vector<Verse> verses;
+    bool singing = false, right = false, laid = false; // right: the info card is on that side
+    double ahead = 0, off_ = 0, roll = -1, rolling = 0, sheet = 0, floor_ = 700, laidAt = 0;
+    bool cardOn = false, menuOn = false, codeOn = false, tipOn = false, idleOn = false;
     double tipUntil = 0;
-    Fade cardF, sungF, menuF, codeF, tipF, idleF, detailF;
-    std::string tip, codeText, menuCaption, footLeft, footRight, clock, details, lineNow, lineNext;
-    std::vector<std::string> sections;
-    size_t section = 0;
+    Fade cardF, sungF, asideF, menuF, codeF, tipF, idleF, detailF;
+    std::string tip, codeText, menuTitle, menuCaption, footLeft, footRight, clock, details;
+    double tall = 0, mark = 0;
     std::vector<Row> rows;
     const Colour ivory{0.898f, 0.875f, 0.816f}, soft{0.81f, 0.776f, 0.706f};
     Colour accent{0.89f, 0.627f, 0.294f};
@@ -248,6 +297,7 @@ class Overlay {
 
 public:
     bool idle() const { return idleF.v >= 1; }
+    double aside() const { return asideF.eased(); } // how far the cover makes room for the words
 
     Overlay(const std::string& folder) {
         const char* names[] = {"text.ttf", "strong.ttf", "clock.ttf"};
@@ -261,9 +311,9 @@ public:
         const std::string top = "#version 300 es\nprecision highp float;in vec2 v;out vec4 o;";
         box = Program(corner, top + "uniform vec2 size;uniform float round_,border;uniform vec4 c;void main(){vec2 q=abs((v-.5)*size)-size*.5+round_;float d=length(max(q,0.))+min(max(q.x,q.y),0.)-round_,a=clamp(.5-d,0.,1.);"
                                     "if(border>0.)a*=clamp(d+border+.5,0.,1.);o=vec4(c.rgb,c.a*a);}");
-        words = Program(corner, top + "uniform sampler2D t;uniform vec4 c;uniform float shadow;void main(){vec2 k=texture(t,v).rg;float s=k.g*shadow*c.a*(1.-k.r),a=k.r*c.a,all=a+s;o=vec4(c.rgb*(all>0.?a/all:0.),all);}");
-        pane = Program(corner, top + "uniform sampler2D t;uniform vec2 size,screen;uniform float round_,line,a;void main(){vec2 q=abs((v-.5)*size)-size*.5+round_;float d=length(max(q,0.))+min(max(q.x,q.y),0.)-round_;"
-                                     "vec3 c=texture(t,gl_FragCoord.xy/screen).rgb*.34*(1.12-.24*v.y)+vec3(.012);float rim=clamp(d+line+.5,0.,1.);c+=rim*mix(.17,.05,v.y);o=vec4(c,a*clamp(.5-d,0.,1.));}");
+        words = Program(corner, top + "uniform sampler2D t;uniform vec4 c,unlit;uniform float shadow,lit;void main(){vec4 c=mix(unlit,c,clamp((lit-v.x)/.35,0.,1.));vec2 k=texture(t,v).rg;float s=k.g*shadow*c.a*(1.-k.r),a=k.r*c.a,all=a+s;o=vec4(c.rgb*(all>0.?a/all:0.),all);}");
+        pane = Program(corner, top + "uniform sampler2D t;uniform vec2 size,screen;uniform float round_,line,a,soft;void main(){vec2 q=abs((v-.5)*size)-size*.5+round_;float d=length(max(q,0.))+min(max(q.x,q.y),0.)-round_;"
+                                     "vec3 c=texture(t,gl_FragCoord.xy/screen).rgb*.34*(1.12-.24*v.y)+vec3(.012);float rim=line>0.?clamp(d+line+.5,0.,1.):0.;c+=rim*mix(.17,.05,v.y);o=vec4(c,a*(soft>0.?smoothstep(0.,1.,-d/soft):clamp(.5-d,0.,1.)));}");
         shrink = Program(FLAT, "#version 300 es\nprecision mediump float;in vec2 v;uniform sampler2D t;uniform vec2 step_;out vec4 o;void main(){vec3 c=texture(t,v).rgb*.227;"
                                "c+=(texture(t,v+step_*1.385).rgb+texture(t,v-step_*1.385).rgb)*.316+(texture(t,v+step_*3.23).rgb+texture(t,v-step_*3.23).rgb)*.07;o=vec4(c,1.);}");
         image = Program(corner, top + "uniform sampler2D t;uniform float a;void main(){o=vec4(texture(t,v).rgb,a);}");
@@ -282,7 +332,16 @@ public:
         p.resize(std::max<size_t>(p.size(), 6));
         const std::string& what = p[0];
         if (what == "card") cardOn = p[1] == "1", card.set({p[2], p[3], p[4]});
-        else if (what == "sing") lineNow = p[1], lineNext = p[2];
+        else if (what == "lyrics") {
+            verses.clear(), laid = false, roll = -1, rolling = 0;
+            for (size_t i = 1; i < p.size(); i++)
+                if (auto v = split(p[i], '\x1f'); v.size() == 2) verses.push_back({std::atof(v[0].c_str()), v[1], {}});
+            for (size_t i = 0; i + 1 < verses.size();) // a short breath isn't worth a mention
+                if (verses[i].text.empty() && verses[i + 1].at - verses[i].at < 4) verses.erase(verses.begin() + long(i)); else i++;
+        } else if (what == "sing") { // where the record is, now
+            singing = p[1] == "1", ahead = std::atof(p[2].c_str()) - now;
+            if (std::abs(ahead - off_) > 0.8) off_ = ahead;
+        }
         else if (what == "tip") tip = p[1].empty() ? tip : p[1], tipOn = !p[1].empty(), tipUntil = now + std::atof(p[2].c_str());
         else if (what == "details") details = p[1];
         else if (what == "idle") idleOn = p[1] == "1", clock = p[2];
@@ -301,11 +360,10 @@ public:
         } else if (what == "menu") {
             menuOn = p[1] == "1";
             if (!menuOn) return true;
-            menuCaption = p[2], footLeft = p[3], footRight = p[4], inside = p[5] == "1";
-            sections.clear(), rows.clear(), section = 0;
+            menuTitle = p[2], menuCaption = p[3], footLeft = p[4], footRight = p[5];
+            rows.clear();
             for (size_t i = 6; i < p.size(); i++) {
                 auto r = split(p[i], '\x1f');
-                if (r[0] == "s" && r.size() == 3) { if (r[2] == "1") section = sections.size(); sections.push_back(r[1]); }
                 if (r[0] == "r" && r.size() == 6) rows.push_back({r[1], r[2], r[3], r[4] == "1", r[5] == "1"});
             }
         } else return false;
@@ -324,11 +382,11 @@ public:
         glEnable(GL_BLEND);
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        if (menuF.v > 0 || codeF.v > 0 || tipF.v > 0 || detailF.v > 0 || menuOn || codeOn || tipOn || !details.empty() || (!bare && (cardOn || cardF.v > 0 || sungF.v > 0 || !lineNow.empty()))) focus(to);
+        if (menuF.v > 0 || codeF.v > 0 || tipF.v > 0 || detailF.v > 0 || menuOn || codeOn || tipOn || !details.empty() || (!bare && (cardOn || cardF.v > 0 || sungF.v > 0 || singing))) focus(to);
         else focusing = -1;
         if (idleF.to(idleOn, dt, 2, 0.5)) drawIdle(now);
         if (!idle()) {
-            drawSung(dt, bare);
+            drawSung(now, dt, bare);
             drawCard(dt, bare);
         }
         if (detailF.to(!details.empty(), dt) && !details.empty()) {
@@ -340,7 +398,7 @@ public:
             for (size_t i = 0; i < l.size(); i++) text(i ? TEXT : STRONG, 26, l[i], 1856, 54 + i * 36.0, i ? soft : ivory, 1);
         }
         if (codeF.to(codeOn, dt)) drawCode();
-        if (menuF.to(menuOn, dt, 0.18, 0.15)) drawMenu();
+        if (menuF.to(menuOn, dt, 0.18, 0.15)) drawMenu(dt);
         if (tipF.to(tipOn && now < tipUntil, dt)) {
             fade = tipF.eased();
             auto l = wrap(TEXT, 32, tip, 1300, 3);
@@ -361,16 +419,19 @@ public:
 private:
     void drawCard(double dt, bool bare) {
         card.step(dt);
-        if (!cardF.to(cardOn && !card.now.empty() && !card.now[0].empty(), dt, 0.45, 0.45) || card.now.size() < 3) return;
+        const bool there = bare && asideF.v > 0 && (right || asideF.v > 0.5); // under the words, next to the cover
+        if (cardF.v <= 0) right = there;
+        if (!cardF.to(cardOn && right == there && !card.now.empty() && !card.now[0].empty(), dt, 0.45, 0.45) || card.now.size() < 3) return;
         fade = cardF.eased() * smooth(card.v);
         if (bare) { // only words: the cover is right there
-            auto title = wrap(STRONG, 42, card.now[0], 430, 3), artist = wrap(TEXT, 29, card.now[1], 430, 2), third = wrap(TEXT, 23, card.now[2], 430, 2);
+            const double x = right ? SIDE : 64, most = right ? 720 : 430;
+            auto title = wrap(STRONG, 42, card.now[0], most, 3), artist = wrap(TEXT, 29, card.now[1], most, 2), third = wrap(TEXT, 23, card.now[2], most, 2);
             double y = 1028 - title.size() * 48.0 - artist.size() * 36.0 - third.size() * 29.0 - 14;
-            for (auto& s : title) text(STRONG, 42, s, 64, y, ivory, 0, 0.8), y += 48;
+            for (auto& s : title) text(STRONG, 42, s, x, y, ivory, 0, 0.8), y += 48;
             y += 8;
-            for (auto& s : artist) text(TEXT, 29, s, 64, y, accent, 0, 0.8), y += 36;
+            for (auto& s : artist) text(TEXT, 29, s, x, y, accent, 0, 0.8), y += 36;
             y += 6;
-            for (auto& s : third) text(TEXT, 23, s, 64, y, ivory, 0, 0.8), y += 29;
+            for (auto& s : third) text(TEXT, 23, s, x, y, ivory, 0, 0.8), y += 29;
             return;
         }
         double most = 860, w = 0, left = thumb ? 56 + 24 + 208 + 28 : 56 + 36;
@@ -386,82 +447,131 @@ private:
         text(STRONG, 50, s[0], left, 816, ivory), text(TEXT, 34, s[1], left, 882, accent), text(TEXT, 26, s[2], left, 930, soft);
     }
 
-    double sheet = 0; // how wide the glass under the lyrics is
-    void drawSung(double dt, bool bare) {
-        sung.set({lineNow, lineNext});
-        sung.step(dt);
-        bool any = !(lineNow.empty() && lineNext.empty()) && !menuOn && !codeOn; // they step aside for the menu
-        if (!sungF.to(any, dt, 0.6, 0.6) || sung.now.size() < 2) return;
-        double all = sungF.eased(), come = smooth(sung.v);
-        if (bare) {
-            auto now = wrap(STRONG, 48, sung.now[0], 440, 5), next = wrap(TEXT, 32, sung.now[1], 440, 3);
-            double y = 1020 - now.size() * 56.0 - next.size() * 39.0 - 18;
-            fade = all * come;
-            for (auto& s : now) text(STRONG, 48, s, 1852, y, accent, 1, 0.9), y += 56;
-            y += 16;
-            for (auto& s : next) text(TEXT, 32, s, 1852, y, with(ivory, 0.6), 1, 0.9), y += 39;
-        } else {
-            // On black glass, so that they can be read whatever is behind them. It grows and shrinks with the line.
-            double size = 88, next = 60;
-            for (; size > 48 && measure(STRONG, size, sung.now[0]) > 1690; size -= 4) {}
-            for (; next > 40 && measure(TEXT, next, sung.now[1]) > 1690; next -= 4) {}
-            const std::string one = cut(STRONG, size, sung.now[0], 1700), two = cut(TEXT, next, sung.now[1], 1700);
-            const double wide = std::max({measure(STRONG, size, one), measure(TEXT, next, two), 300.0});
-            sheet = sheet < 1 ? wide : sheet + (wide - sheet) * (1 - std::exp(-dt * 9));
-            fade = all;
-            glass(56, 56, sheet + 96, two.empty() ? 168 : 262, 16);
-            fade = all * come;
-            text(STRONG, size, one, 104, 82, accent, 0, 0.5);
-            text(TEXT, next, two, 104, 204, with(ivory, 0.62), 0, 0.5);
+    // The words roll by as they're sung. Next to the cover, which makes room for them; or over anything else, on black glass
+    // that has no edge.
+    static constexpr double SIDE = 1136;
+    void drawSung(double now, double dt, bool bare) {
+        off_ += (ahead - off_) * near(dt, 2);
+        const double at = now + off_ + 0.25; // it takes a moment to get there
+        const size_t n = verses.size();
+        long here = -1;
+        while (here + 1 < long(n) && verses[size_t(here + 1)].at <= at) here++;
+        // Nothing while nobody sings for long: an introduction is for listening to.
+        bool any = singing && n && at < verses.back().at + 12;
+        if (any && here < 0) any = verses[0].at - at < 5;
+        else if (any && verses[size_t(here)].text.empty()) {
+            double from = verses[size_t(here)].at, to = size_t(here) + 1 < n ? verses[size_t(here) + 1].at : from;
+            any = to - from < 16 || at - from < 2 || to - at < 5;
+        }
+        asideF.to(any && bare, dt, 2.2, 2.6);
+        if (any && sungF.v <= 0 && laidAt != (bare ? 1 : 2) * scale) laid = false;
+        if (!sungF.to(any && !menuOn && !codeOn && (!bare || asideF.v > 0.45) && (laid ? laidAt == (bare ? 1 : 2) * scale : true), dt, 0.6, 0.5) || !n) return; // they step aside for the menu
+        const double size = bare ? 68 : 96, most = bare ? 724 : 1400, x = bare ? SIDE : 104, step = size * 1.13, between = size * 0.46, small = 0.72;
+        if (!laid) {
+            laid = true, laidAt = (bare ? 1 : 2) * scale, roll = double(here), rolling = 0;
+            for (auto& v : verses) {
+                v.rows = wrap(STRONG, size, v.text, most, 4), v.wide = 0;
+                // No single word on a row of its own: as narrow as it can be in as many rows.
+                if (v.rows.size() > 1 && v.rows.size() < 4)
+                    for (double less = most * 0.94; less > most * 0.45; less -= most * 0.06) {
+                        auto even = wrap(STRONG, size, v.text, less, 4);
+                        if (even.size() != v.rows.size()) break;
+                        v.rows = even;
+                    }
+                for (auto& r : v.rows) v.wide = std::max(v.wide, measure(STRONG, size, r));
+            }
+        }
+        if (std::abs(double(here) - roll) > 3.5) roll = double(here), rolling = 0; // another place in the song
+        for (double left = std::min(dt, 0.1); left > 0; left -= 1 / 120.0) { // a spring that doesn't bounce
+            const double t = std::min(left, 1 / 120.0), w = 7.5;
+            rolling += ((double(here) - roll) * w * w - 2 * w * rolling) * t, roll += rolling * t;
+        }
+
+        auto close = [&](long i) { return clamp(1 - std::abs(double(i) - roll)); };
+        auto zoom = [&](long i) { return small + (1 - small) * smooth(close(i)); };
+        auto tallOf = [&](long i) { return i < 0 ? 0 : std::max<size_t>(1, verses[size_t(i)].rows.size()) * step * zoom(i) + between; };
+        floor_ += ((bare ? (cardOn ? 740 : 1000) : 720) - floor_) * near(dt, 3);
+        const double top = bare ? 70 : 48, anchor = bare ? 300 : 210;
+        const long base = long(std::floor(roll)), first = std::max(0L, base - 2), last = std::min(long(n) - 1, base + 5);
+        double y = anchor - (roll - double(base)) * tallOf(base);
+        for (long i = base - 1; i >= first; i--) y -= tallOf(i);
+        if (base < 0) y = anchor;
+
+        fade = sungF.eased();
+        if (!bare) {
+            double wide = 500;
+            for (long i = std::max(first, base); i <= std::min(last, base + 2); i++) wide = std::max(wide, verses[size_t(i)].wide * (i == base || i == here ? 1 : small));
+            sheet = sheet < 1 ? wide : sheet + (wide - sheet) * near(dt, 2.5);
+            mist(-320, -320, sheet + 320 + 104 + 300, floor_ + 320 + 130, 330);
+        }
+        for (long i = first; i <= last; i++) {
+            const Verse& v = verses[size_t(i)];
+            const double z = zoom(i), c = smooth(close(i)), h = tallOf(i) - between;
+            const double rest = i < here ? 0.26 : 0.5 * (1 - 0.16 * clamp(double(i) - roll - 1, 0, 3));
+            const Colour dim = with(ivory, rest);
+            Colour full{ivory.r + (accent.r - ivory.r) * float(c), ivory.g + (accent.g - ivory.g) * float(c), ivory.b + (accent.b - ivory.b) * float(c), float(rest + (1 - rest) * c)};
+            // The light runs over a line when it begins. When each word is sung, nobody knows.
+            const double next = size_t(i) + 1 < n ? verses[size_t(i) + 1].at : v.at + 6, light = i > here ? 0 : i < here ? 1 : clamp((at - v.at) / std::min(0.9, 0.5 * (next - v.at) + 0.05));
+            if (v.text.empty()) { // three dots, that fill until somebody sings again
+                for (int k = 0; k < 3; k++) {
+                    double lit = i == here ? clamp((at - v.at) / std::max(1.0, next - v.at) * 3 - k) : 0, r = size * (0.13 + 0.035 * lit) * z;
+                    double my = y + h * 0.55, seen = edge(my, top, floor_) * c;
+                    if (seen > 0) panel(x + (k * 0.5 + 0.16) * size * z - r, my - r, r * 2, r * 2, r, with(lit > 0 ? accent : ivory, seen * (0.35 + 0.65 * lit)));
+                }
+            }
+            for (size_t r = 0; r < v.rows.size(); r++) {
+                const double ry = y + double(r) * step * z, seen = edge(ry + step * z / 2, top, floor_), rows = double(v.rows.size());
+                sing(size, v.rows[r], x, ry, z, with(full, seen), with(dim, seen), i > here ? 0 : clamp(light * rows - double(r)) * 1.35, bare ? 0.9 : 0.55);
+            }
+            y += h + between;
         }
     }
+    static double edge(double y, double top, double bottom) { return smooth((y - top) / 90) * smooth((bottom - y) / 110); } // the first and last ones fade
 
-    void drawMenu() {
+    // One list, on black glass. The mark glides from row to row.
+    void drawMenu(double dt) {
         fade = menuF.eased();
-        constexpr double X = 682, Y = 48, w = 1190, ROW = 82;
-        constexpr size_t MOST = 7;
-        double h = 120 + 26 + ROW * MOST + 24 + 70;
-        Colour line{1, 1, 1, 0.1f};
-        glass(X, Y, w, h, 22);
-        text(STRONG, 50, "Settings", X + 36, Y + 28, ivory);
-        text(TEXT, 25, cut(TEXT, 25, menuCaption, 640), X + w - 36, Y + 50, {0.72f, 0.737f, 0.698f}, 1);
-        panel(X, Y + 118, w, 1.5, 0, line);
-        panel(X + 302, Y + 120, 1.5, h - 190, 0, line);
-        for (size_t i = 0; i < sections.size(); i++) {
-            double y = Y + 145 + i * 88.0;
-            if (i == section) panel(X + 18, y, 268, 76, 10, {1, 1, 1, inside ? 0.06f : 0.09f});
-            if (i == section && !inside) panel(X + 18, y, 268, 76, 10, accent, 3);
-            text(TEXT, 30, sections[i], X + 38, y + 20, i == section ? ivory : Colour{0.667f, 0.69f, 0.647f});
-        }
+        constexpr double w = 800, X = 1872 - w, Y = 48, ROW = 84;
+        constexpr size_t MOST = 9;
+        const size_t shown = std::min(rows.size(), MOST);
+        const double want = 134 + ROW * double(shown) + 16 + 66;
         size_t here = 0, from = 0;
         for (size_t i = 0; i < rows.size(); i++) if (rows[i].here) here = i;
         if (rows.size() > MOST) from = std::min(rows.size() - MOST, here > MOST / 2 ? here - MOST / 2 : 0);
-        for (size_t i = from; i < std::min(rows.size(), from + MOST); i++) {
+        const double to = double(here - from) * ROW;
+        if (menuF.v < 0.3) tall = want, mark = to;
+        tall += (want - tall) * near(dt, 16), mark += (to - mark) * near(dt, 22);
+        const Colour line{1, 1, 1, 0.1f}, dim{0.68f, 0.694f, 0.651f};
+        glass(X, Y, w, tall, 22);
+        text(STRONG, 46, menuTitle, X + 40, Y + 32, ivory);
+        text(TEXT, 25, cut(TEXT, 25, menuCaption, 380), X + w - 40, Y + 52, dim, 1);
+        panel(X, Y + 118, w, 1.5, 0, line);
+        panel(X + 18, Y + 134 + mark, w - 36, ROW - 8, 12, {1, 1, 1, 0.09f});
+        panel(X + 18, Y + 134 + mark, w - 36, ROW - 8, 12, accent, 3);
+        for (size_t i = from; i < from + shown; i++) {
             const Row& r = rows[i];
-            double x = X + 326, y = Y + 146 + (i - from) * ROW, W_ = w - 350, right = x + W_ - 20;
-            bool on = r.here && inside;
-            panel(x, y, W_, 75, 10, {1, 1, 1, on ? 0.09f : 0.035f});
-            if (on) panel(x, y, W_, 75, 10, accent, 3);
-            text(TEXT, 27, cut(TEXT, 27, r.name, r.kind == "action" ? 720 : 380), x + 20, y + 21, ivory);
-            Colour dim = on ? accent : Colour{0.565f, 0.596f, 0.545f};
+            const double y = Y + 134 + double(i - from) * ROW, right_ = X + w - 42;
+            if (y + ROW > Y + tall - 60) break; // it's still growing
+            const Colour arrow = r.here ? accent : Colour{0.565f, 0.596f, 0.545f};
+            const std::string v = cut(TEXT, 28, r.value, 340);
+            const double wide = measure(TEXT, 28, v);
+            text(TEXT, 30, cut(TEXT, 30, r.name, w - 150 - wide), X + 42, y + 18, ivory);
             if (r.kind == "toggle") {
-                panel(right - 57, y + 21, 57, 32, 16, r.on ? accent : Colour{1, 1, 1, 0.15f});
-                panel(right - (r.on ? 28 : 53), y + 25, 24, 24, 12, r.on ? Colour{0.125f, 0.133f, 0.106f} : Colour{0.718f, 0.725f, 0.694f});
-            } else if (r.kind == "action") text(TEXT, 32, "›", right, y + 16, dim, 1);
-            else {
-                text(TEXT, 32, "›", right, y + 16, dim, 1);
-                std::string v = cut(TEXT, 27, r.value, 370);
-                text(TEXT, 27, v, right - 28, y + 21, ivory, 1);
-                text(TEXT, 32, "‹", right - 46 - measure(TEXT, 27, v), y + 16, dim, 1);
+                panel(right_ - 57, y + 22, 57, 32, 16, r.on ? accent : Colour{1, 1, 1, 0.15f});
+                panel(right_ - (r.on ? 28 : 53), y + 26, 24, 24, 12, r.on ? Colour{0.125f, 0.133f, 0.106f} : Colour{0.718f, 0.725f, 0.694f});
+                continue;
             }
+            text(TEXT, 32, "›", right_, y + 16, arrow, 1);
+            if (r.kind == "step") text(TEXT, 28, v, right_ - 28, y + 20, ivory, 1), text(TEXT, 32, "‹", right_ - 46 - wide, y + 16, arrow, 1);
+            else text(TEXT, 28, v, right_ - 28, y + 20, dim, 1);
         }
         if (rows.size() > MOST) { // there is more
-            double all = ROW * MOST - 7, part = all * MOST / rows.size();
-            panel(X + w - 14, Y + 146 + all * from / rows.size(), 5, part, 2.5, {1, 1, 1, 0.25f});
+            double all = ROW * MOST - 8;
+            panel(X + w - 11, Y + 134 + all * double(from) / double(rows.size()), 5, all * MOST / double(rows.size()), 2.5, {1, 1, 1, 0.25f});
         }
-        panel(X, Y + h - 70, w, 1.5, 0, line);
-        text(TEXT, 24, footLeft, X + 36, Y + h - 50, {0.68f, 0.694f, 0.651f});
-        text(TEXT, 24, footRight, X + w - 36, Y + h - 50, {0.68f, 0.694f, 0.651f}, 1);
+        panel(X, Y + tall - 66, w, 1.5, 0, line);
+        text(TEXT, 24, footLeft, X + 40, Y + tall - 48, dim);
+        text(TEXT, 24, footRight, X + w - 40, Y + tall - 48, dim, 1);
     }
 
     void drawCode() {

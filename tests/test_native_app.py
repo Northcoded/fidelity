@@ -117,7 +117,8 @@ class OnTheTV(unittest.TestCase):
         orders = (self.home / "orders").read_text()
         self.assertIn(f"cover {self.art / 'new.jpg'}", orders)
         self.assertIn("card\t1\tCowboy Nudes\tGeese\t3D Country, 2023, Side A?", orders)
-        self.assertIn("sing\tLa la\tLater", orders)
+        self.assertIn("lyrics\t0\x1fLa la\t100\x1fLater", orders)
+        self.assertIn("sing\t1\t", orders)
         self.assertIn("visual\tlamp", orders)
         self.assertIn("details\tMusic", orders)
         stage = self.server.stages[-1]
@@ -172,17 +173,37 @@ class Buttons(unittest.TestCase):
             self.app.press(key)
 
     def test_menu(self):
-        self.press("ok", "down", "ok", "down", "ok")  # Now playing, and its second row
+        self.press("ok", "down", "ok")
         self.assertFalse(self.app.settings.get("lyrics"))
-        self.press("back", "back")
-        self.assertFalse(self.app.menu)
-        self.press("menu", "up", "ok", "down", "right")  # it remembers its section
-        self.assertEqual(self.app.choice("Motion"), "Gentle")
+        self.press("up", "right")  # the visual, right away
+        self.assertEqual(self.app.visual[1], "Lava lamp")
+        self.press("up")
+        self.assertEqual(self.app.row, "Settings")
+        self.press("left")
+        self.assertEqual(self.app.page, "")
+        self.press("ok", "right")
+        self.assertEqual((self.app.page, self.app.choice("Motion")), ("Settings", "Gentle"))
         self.assertIn("gentle 1", self.orders)
         self.app.refresh()
-        self.assertTrue(any(o.startswith("menu\t1\t") and "\x1fMotion\x1fGentle\x1fstep\x1f0\x1f1" in o for o in self.orders))
+        self.assertTrue(any(o.startswith("menu\t1\tSettings\t") and "\x1fMotion\x1fGentle\x1fstep\x1f0\x1f1" in o for o in self.orders))
+        self.press("back")
+        self.assertEqual((self.app.menu, self.app.page, self.app.row), (True, "", "Settings"))
+        self.press("back")
+        self.assertFalse(self.app.menu)
         again = native.App(Path("none"), {})
         self.assertEqual((again.choice("Motion"), again.settings.get("lyrics")), ("Gentle", False))
+
+    def test_the_menu_is_short(self):
+        names = lambda page: [r[1] for r in self.app.rows() if r[0] == page]  # noqa: E731
+        self.assertEqual(names(""), ["Visual", "Lyrics", "Info card", "Phone remote", "Settings"])
+        self.app.record = {"album": "3D Country", "artist": "Geese"}
+        self.app.follow = SimpleNamespace(album={"album": "3D Country", "id": 1}, song=None)
+        self.assertEqual(names(""), ["Visual", "Lyrics", "Info card", "This record", "Phone remote", "Settings"])
+        self.press("menu", "down", "down", "down", "ok")
+        self.assertEqual(self.app.page, "This record")
+        self.app.record = self.app.follow = None  # it stops while that's open
+        self.app.draw_menu()
+        self.assertEqual(self.app.page, "")
 
     def test_only_ok_presses_a_button(self):
         self.press("menu", "up", "ok", "up", "left", "right")
@@ -190,6 +211,21 @@ class Buttons(unittest.TestCase):
         self.assertFalse(self.app.quit)
         self.press("ok")
         self.assertTrue(self.app.quit)
+
+    def test_the_words_are_told_once_and_the_time_now_and_then(self):
+        at = [10.0]
+        self.app.follow = SimpleNamespace(position=lambda: at[0], album=None, song=None, state="")
+        self.app.lines, self.app.ear.music = [{"at": 1.5, "text": "La"}, {"at": 9, "text": ""}], True
+        for _ in range(5):
+            self.app.refresh()
+        self.assertEqual([o for o in self.orders if o.startswith("lyrics")], ["lyrics\t1.5\x1fLa\t9\x1f"])
+        self.assertEqual([o for o in self.orders if o.startswith("sing")], ["sing\t1\t10.0"])
+        at[0] = 40.0  # the needle moved
+        self.app.refresh()
+        self.assertEqual(self.orders[-1] if self.orders[-1].startswith("sing") else [o for o in self.orders if o.startswith("sing")][-1], "sing\t1\t40.0")
+        self.app.settings.set("lyrics", False)
+        self.app.refresh()
+        self.assertEqual([o for o in self.orders if o.startswith("sing")][-1][:6], "sing\t0")
 
     def test_asking_to_name_records(self):
         self.app.allowed, asked = None, []

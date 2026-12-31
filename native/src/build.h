@@ -267,6 +267,7 @@ public:
         history = texture(GL_R8, Music::PAST, 1, GL_RED, GL_UNSIGNED_BYTE, nullptr);
     }
 
+    double aside = 0; // 1: it makes room for the lyrics
     bool gathering() const { return waiting; }
     // The needle is down, and nobody knows yet what's on. Whatever is there turns to dust.
     void gather() {
@@ -347,6 +348,7 @@ public:
         double e = clamp(up + 0.05 * std::sin(m.motion * 0.4), 0.03, 1.5), d = far * (1 - 0.017 * m.punch);
         float view[16];
         camera(view, yaw, e, d, aim, double(to.w) / to.h);
+        for (int c = 0; c < 4; c++) view[c * 4] -= float(0.36 * aside) * view[c * 4 + 3]; // the words are on the right
         float px = float(1 / (2 * std::tan(FOV * M_PI / 360)));
 
         look(0, history);
