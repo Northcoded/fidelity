@@ -1009,12 +1009,14 @@ def drill():
             continue
         for pid in hit:
             os.kill(pid, how)
-        began = time.time()
-        time.sleep(1.5)
-        while time.time() - began < 150 and not drawing(began + 1.5):
+        began, gone, good = time.time(), None, False
+        while time.time() - began < 150 and not good:
             time.sleep(0.2)
+            now = set(pids(whom))
+            if not gone and not now & set(hit):
+                gone = time.time()  # what was broken is out of the way: only now does a picture count
+            good = bool(gone and now and drawing(gone) and (whom != server or server_answers(current(), 1)))
         took = time.time() - began
-        good = drawing(began + 1.5)
         bad += not good
         say(f"{what:26} " + (f"back after {took:.0f} s" if good else "NOT BACK after 150 s"))
         time.sleep(6)
