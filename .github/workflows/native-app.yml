@@ -104,7 +104,7 @@ jobs:
       - name: A pretend screen
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" libegl1 libgles2 libgbm1 libegl-mesa0 libgl1-mesa-dri > /dev/null
+          sudo apt-get install -y -qq libegl1 libgles2 libgbm1 libegl-mesa0 libgl1-mesa-dri > /dev/null
           sudo modprobe vkms
           sleep 2
           ls -l /dev/dri /sys/class/drm
