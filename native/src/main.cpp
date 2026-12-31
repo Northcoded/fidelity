@@ -387,6 +387,7 @@ int main(int argc, char** argv) {
                     else build.draw({melt.was.frame, 960, 540}, music);
                     visual = o["to"], melt.begin(visual == "build", false);
                 }
+                build.aside = overlay.aside();
                 if (visual == "milk" && milk.ready()) milk.draw(canvas, sounds, 60);
                 else if (visual == "lamp") lamp.draw({canvas.frame, w, h}, listener, music, 1 / 60.0);
                 else if (visual == "liquid") liquid.draw({canvas.frame, w, h}, listener, music.drop, f / 60.0, 1 / 60.0);
@@ -520,6 +521,7 @@ int main(int argc, char** argv) {
                 std::printf("{\"ear\":[%d,%d,%.1f,%.1f,%.1f,%d]}\n", heard, listener.gaps, listener.db, listener.floor, sounding ? now - sounding : 0.0, sounding && sure.perhaps()), std::fflush(stdout);
             }
 
+            build.aside = overlay.aside();
             SDL_GL_GetDrawableSize(window, &w, &h);
             int tall = lines > 0 ? int(lines) : std::min(h, visual == "liquid" ? sharpness.tall : visual == "milk" ? dairy.tall : visual == "lamp" ? wick.tall : 1080), broad = int(std::round(double(w) / h * tall));
             bool direct = tall == h && visual != "milk";
