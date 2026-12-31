@@ -74,6 +74,8 @@ jobs:
           node native/tests/compare.mjs native/out/fidelity-native /tmp/sound.wav
           python3 native/tests/colours.py native/out/fidelity-native /tmp/sound.wav
           python3 native/tests/parts.py native/out/fidelity-native
+          python3 native/tests/drop.py native/out/fidelity-native
+          native/out/fidelity-native --wav /tmp/sound.wav --visual lamp --size 320x180 --frames 60 | grep '"error":0'
           node native/tests/follow.mjs
           native/out/fidelity-native --wav /tmp/sound.wav --visual milk --preset "native/presets/Sea Glass.milk" --size 320x180 --frames 60 | tee milk
           grep -q '"preset":true' milk && grep -q '"error":0' milk

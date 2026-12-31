@@ -118,10 +118,10 @@ class OnTheTV(unittest.TestCase):
         self.assertIn(f"cover {self.art / 'new.jpg'}", orders)
         self.assertIn("card\t1\tCowboy Nudes\tGeese\t3D Country, 2023, Side A?", orders)
         self.assertIn("sing\tLa la\tLater", orders)
-        self.assertIn("visual\tliquid", orders)
+        self.assertIn("visual\tlamp", orders)
         self.assertIn("details\tMusic", orders)
         stage = self.server.stages[-1]
-        self.assertEqual((stage["visual"], stage["record"]["title"], stage["named"]), ("liquid", "Cowboy Nudes", True))
+        self.assertEqual((stage["visual"], stage["record"]["title"], stage["named"]), ("lavalamp", "Cowboy Nudes", True))
         self.assertIn("The web version is back on the TV.", out)
         self.assertTrue((self.home / "tv").exists())
         arguments, driver = json.loads((self.home / "started").read_text())
@@ -238,7 +238,7 @@ class Buttons(unittest.TestCase):
     def test_presets_that_do_not_play_are_left_out(self):
         self.app.work = lambda job, then=None: then(job())
         with patch.object(native, "ask", return_value={"groups": []}):
-            self.app.choose(native.VISUALS[2])
+            self.app.choose(next(v for v in native.VISUALS if v[2] == "milk"))
             self.assertTrue(self.orders[-2].startswith("preset "), self.orders)
             self.assertNotIn("visual\tmilk", self.orders)
             first = self.app.preset
@@ -287,6 +287,14 @@ class Buttons(unittest.TestCase):
             self.assertEqual((len(jobs), row()[1]), (1, "Making a 3D object"))
             self.app.object_said(json.dumps({"made": "3D Country", "artist": "Geese", "file": "/x.shape"}))
             self.assertEqual(self.orders[-1], "object /x.shape")
+
+    def test_drops_can_be_turned_off(self):
+        row = lambda: next(r for r in self.app.rows() if r[1] == "React to drops")  # noqa: E731
+        self.assertTrue(row()[3])
+        row()[4](1)
+        self.assertEqual((self.orders[-1], row()[3]), ("chill 1", False))
+        row()[4](1)
+        self.assertEqual((self.orders[-1], row()[3]), ("chill 0", True))
 
     def test_speed_report(self):
         self.app.ear.music = True

@@ -1,9 +1,11 @@
 // What the picture needs to know about the music, worked out the way Living Cover does it on the web:
 // app/js/scenes/heavy/living/engine.js and rise.js.
 #pragma once
+#include "drop.h"
 #include "listener.h"
 #include "parts.h"
 #include <array>
+#include <vector>
 
 constexpr double BEAT = 60.0 / 96, BAR = BEAT * 4; // everything is timed at 96 beats a minute, and the clock runs to suit
 
@@ -43,10 +45,16 @@ struct Music {
     double kick = 0, bass = 0, voice = 0, keys = 0, clock = 0, motion = 20, punch = 0, dt = 0;
     std::array<uint8_t, PAST> wave{}; // the drums of the last seconds, with the corners taken off
     Rise song;
+    Drop drop{48000};                 // is the bass gone, and did it just come back?
+    bool chill = false;               // no tension and no drops
     Parts parts{48000};               // drums, bass and melody, as main.cpp last heard them
     double kickHit = 0, snareHit = 0; // struck since the last picture
     bool gentle = false; // about half the speed, and no jumping on the beat
 
+    void listen(const std::vector<float>& sound, const Listener& l) {
+        drop.hear(sound.data(), sound.size(), 48000, l.music, chill);
+        if (drop.landed) song.surge = 1;
+    }
     // real is the time since the last picture. Leaves the time in our own beats in dt.
     void hear(const Listener& l, double real) {
         dt = std::min(0.05, real) * tempo(l) * (gentle ? 0.45 : 1);

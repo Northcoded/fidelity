@@ -324,7 +324,7 @@ public:
         glEnable(GL_BLEND);
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        if (menuF.v > 0 || codeF.v > 0 || tipF.v > 0 || detailF.v > 0 || menuOn || codeOn || tipOn || !details.empty() || (!bare && (cardOn || cardF.v > 0))) focus(to);
+        if (menuF.v > 0 || codeF.v > 0 || tipF.v > 0 || detailF.v > 0 || menuOn || codeOn || tipOn || !details.empty() || (!bare && (cardOn || cardF.v > 0 || sungF.v > 0 || !lineNow.empty()))) focus(to);
         else focusing = -1;
         if (idleF.to(idleOn, dt, 2, 0.5)) drawIdle(now);
         if (!idle()) {
@@ -386,6 +386,7 @@ private:
         text(STRONG, 50, s[0], left, 816, ivory), text(TEXT, 34, s[1], left, 882, accent), text(TEXT, 26, s[2], left, 930, soft);
     }
 
+    double sheet = 0; // how wide the glass under the lyrics is
     void drawSung(double dt, bool bare) {
         sung.set({lineNow, lineNext});
         sung.step(dt);
@@ -400,12 +401,18 @@ private:
             y += 16;
             for (auto& s : next) text(TEXT, 32, s, 1852, y, with(ivory, 0.6), 1, 0.9), y += 39;
         } else {
-            fade = all * come;
-            double size = 88;
+            // On black glass, so that they can be read whatever is behind them. It grows and shrinks with the line.
+            double size = 88, next = 60;
             for (; size > 48 && measure(STRONG, size, sung.now[0]) > 1690; size -= 4) {}
-            text(STRONG, size, cut(STRONG, size, sung.now[0], 1700), 112, 150, accent, 0, 0.85);
-            for (size = 60; size > 40 && measure(TEXT, size, sung.now[1]) > 1690; size -= 4) {}
-            text(TEXT, size, cut(TEXT, size, sung.now[1], 1700), 112, 272, with(ivory, 0.6), 0, 0.85);
+            for (; next > 40 && measure(TEXT, next, sung.now[1]) > 1690; next -= 4) {}
+            const std::string one = cut(STRONG, size, sung.now[0], 1700), two = cut(TEXT, next, sung.now[1], 1700);
+            const double wide = std::max({measure(STRONG, size, one), measure(TEXT, next, two), 300.0});
+            sheet = sheet < 1 ? wide : sheet + (wide - sheet) * (1 - std::exp(-dt * 9));
+            fade = all;
+            glass(56, 56, sheet + 96, two.empty() ? 168 : 262, 16);
+            fade = all * come;
+            text(STRONG, size, one, 104, 82, accent, 0, 0.5);
+            text(TEXT, next, two, 104, 204, with(ivory, 0.62), 0, 0.5);
         }
     }
 

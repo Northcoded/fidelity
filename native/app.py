@@ -38,7 +38,7 @@ COVERS = Path(os.environ.get("FIDELITY_COVERS", Path.home() / "fidelity-covers")
 VIDEOS = Path(os.environ.get("FIDELITY_VIDEOS", Path.home() / "fidelity-videos"))
 SERVER = "http://127.0.0.1:" + os.environ.get("FIDELITY_PORT", "8080")
 TV = "fidelity-tv.service"
-VISUALS = (("living-build", "Your cover", "build"), ("liquid", "Liquid", "liquid"), ("projectm", "projectM", "milk"))  # what phones call it, its name, and what fidelity-native calls it
+VISUALS = (("living-build", "Your cover", "build"), ("lavalamp", "Lava lamp", "lamp"), ("liquid", "Liquid", "liquid"), ("projectm", "projectM", "milk"))  # what phones call it, its name, and what fidelity-native calls it
 CHOICES = {"Motion": ("Full", "Gentle"), "Now playing": ("Automatic", "Periodic", "Always", "Minimal"), "Idle": ("Clock", "Black", "Visual"), "Videos": ("In the cover", "Behind the cover", "Off")}
 SECTIONS = ("Visuals", "Now playing", "Listening", "System")
 SIDES = "ABCDEFGH"
@@ -276,6 +276,7 @@ class App:
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=self.env)
         threading.Thread(target=self.hear, args=(self.process,), daemon=True).start()
         self.order(f"gentle {int(self.choice('Motion') == 'Gentle')}")
+        self.order(f"chill {int(bool(self.settings.get('chill')))}")
         self.playing = self.preset = None
         if milk:
             self.change_preset()
@@ -427,6 +428,10 @@ class App:
             elif answer and cover == self.wearing and self.settings.get("depth", True):
                 self.order(f"depth {answer}")
         self.work(job, then)
+
+    def flip_chill(self, by):
+        self.settings.set("chill", not self.settings.get("chill"))
+        self.order(f"chill {int(self.settings.get('chill'))}")
 
     def flip_depth(self, by):
         self.settings.set("depth", not self.settings.get("depth", True))
@@ -651,6 +656,7 @@ class App:
             ("Visuals", "Visual", self.visual[1], None, lambda by: self.choose(VISUALS[(at + by) % len(VISUALS)])),
             *([("Visuals", "Preset", self.preset_name if self.preset is not None else "Loading", None, self.change_preset)] if self.visual[2] == "milk" else []),
             ("Visuals", "Motion", self.choice("Motion"), None, step("Motion")),
+            ("Visuals", "React to drops", None, not self.settings.get("chill"), self.flip_chill),
             ("Visuals", "Real depth", None, self.settings.get("depth", True), self.flip_depth),
             ("Visuals", "Your videos", self.choice("Videos"), None, step("Videos")),
             *([("Visuals", "Video timing", f"{self.settings.get('video timing', {}).get(self.video_key(), 0):+.2f} s", None, self.move_video)] if self.video and self.follow and self.follow.song else []),

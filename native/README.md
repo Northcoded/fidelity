@@ -3,7 +3,7 @@
 Fidelity on a Raspberry Pi 4 with no browser in between. It's being built up here, on the branch `native-first`, until it does
 everything the web version does. The normal Fidelity doesn't use anything in this folder.
 
-**What it has now:** three visuals (your cover, building itself out of grains, Liquid, and the real projectM), naming records and following them,
+**What it has now:** four visuals (your cover, building itself out of grains, a lava lamp, Liquid, and the real projectM), naming records and following them,
 the info card, lyrics, album correction, sides, listening counts, the menu, the TV's remote, phones as a remote, and the
 clock when nothing is playing. **What it doesn't have yet:** the other visuals, changing visual by itself, and themes.
 
@@ -26,6 +26,10 @@ folder, `~/.local/share/fidelity-native`, and its settings are in `~/.local/shar
 - **Grains** have a place and a speed that the graphics chip keeps for each of them, so they carry on, get pushed, and settle.
 - **Drums, bass and melody** are told apart by how they look over time and pitch. The kick pushes, the snare snaps,
   the bass swells, and the melody stirs.
+- **Drops.** When the bass goes missing and the rest carries on, the cover rises and strains; when it comes back, the cover
+  bursts. *React to drops* in the menu turns it off. ([`src/drop.h`](src/drop.h), after Pulsr)
+- **The lava lamp** has the cover's own colours. The bass warms the pool, the kick lights the bulb, and before a drop the wax
+  crowds into one. ([`src/lamp.h`](src/lamp.h))
 - **Real depth.** [`depth.py`](depth.py) works out what's near and far on a cover, on the Pi itself, once for each cover. The
   first time it fetches 140 MB (MiDaS 2.1 small and what it runs on) into `~/.local/share/fidelity/state/native-depth`. No
   cover leaves the Pi for this. Until it's done, light is near and dark is far.
@@ -51,7 +55,8 @@ permissions are the same in both. Sound is never saved.
 
 - `./build.sh` needs `g++ pkg-config libsdl2-dev libgles-dev`. `./app.py --any` runs it on any computer with Fidelity's server.
 - `tests/compare.mjs`: it hears exactly what the web version hears. `tests/follow.mjs`: it follows a record exactly as the
-  web version does. `tests/parts.py`: each
+  web version does. `tests/drop.py`: drops
+  are heard, and only drops. `tests/parts.py`: each
   instrument is heard as itself. `tests/colours.py`: a cover's colours reach the screen untouched.
 - GitHub builds the Pi's version on every push to `native-first`, with SDL built in, and puts it in the release
   [`native-trial`](https://github.com/Northcoded/fidelity/releases/tag/native-trial).

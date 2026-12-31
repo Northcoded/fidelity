@@ -27,12 +27,12 @@ public:
         glVertexAttribPointer(GLuint(a), 2, GL_FLOAT, GL_FALSE, 0, nullptr);
     }
     void wear(const Cover& c) { std::copy(c.stops, c.stops + 15, inks); }
-    void draw(const Screen& to, const Listener& l, double t, double dt) {
+    void draw(const Screen& to, const Listener& l, const Drop& drop, double t, double dt) {
         Envelope e = l.env(0);
         bass = ease(bass, e.kick, dt, e.kick > bass ? 0.05 : 0.35);
         tune = ease(tune, e.horn, dt, 0.4);
         lamp = ease(lamp, l.music ? 1 : 0.3, dt, 1.2);
-        flow += dt * (l.music ? 0.35 + 0.5 * tune + 0.35 * bass : 0.12);
+        flow += dt * (l.music ? 0.35 + 0.5 * tune + 0.35 * bass + 2.2 * drop.fall - 0.25 * drop.coming : 0.12);
         glBindFramebuffer(GL_FRAMEBUFFER, to.frame);
         glViewport(0, 0, to.w, to.h);
         glDisable(GL_DEPTH_TEST);

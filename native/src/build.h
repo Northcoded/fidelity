@@ -18,14 +18,16 @@ class Build {
 
     // Where a place on the cover is, once the music has hold of it.
     static constexpr const char* HOME = R"(
-uniform mat4 view;uniform float T,age,bass,flip,ground;uniform mediump sampler2D H;
+uniform mat4 view;uniform float T,age,bass,flip,ground,tense,burst;uniform mediump sampler2D H;
 const float BEAT=.625;
 float whole(){return smoothstep(18.*BEAT,20.*BEAT,age);}
 float wave(float r){return texture(H,vec2(clamp(r*.42,.002,.998),.5)).r;}
-float gone(vec2 uv,float die){return 36.*BEAT+3.2*BEAT*(uv.x*.55+(1.-uv.y)*.45)+.5*die;}
+float gone(vec2 uv,float die){return 36.*BEAT+mix(3.2*BEAT*(uv.x*.55+(1.-uv.y)*.45)+.5*die,.3*length(uv-.5)+.12*die,burst);}
 vec3 home(vec2 uv,float relief,out float w){vec2 p=(uv-.5)*36.;float r=length(p)/25.5,all=whole();w=wave(r)*all;
  float hb=age/BEAT-20.,hit=step(0.,hb)*exp(-hb*.55)*exp(-pow((length(uv-.5)-hb*.26)/.05,2.));
- return vec3(p,hit*5.+(relief-.4)*3.6*(1.+.35*bass*all)+w*4.2*(1.-.35*r)+all*.7*sin(p.x*.16+T*.9)*sin(p.y*.13-T*.7));}
+ // With the bass gone it rises, strains towards you, and shivers.
+ float g=tense*all;vec2 s=g*g*vec2(sin(T*31.+p.y*.9),cos(T*37.+p.x*.8))*.09;p=p*(1.+.035*g*(1.+.5*sin(T*9.)*g))+s;p.y+=1.1*g;
+ return vec3(p,hit*5.+(relief-.4)*3.6*(1.+.35*bass*all+1.5*g)+g*g*.35*sin(p.x*.8+T*23.)*sin(p.y*.7-T*19.)+w*4.2*(1.-.35*r)+all*.7*sin(p.x*.16+T*.9)*sin(p.y*.13-T*.7));}
 )";
     // Where every grain is next. Worked out once a picture, and kept on the graphics chip.
     static constexpr const char* MOVE = R"(
@@ -60,12 +62,13 @@ void main(){
   q=mix(g,at,e);float turn=(1.-e)*k*(2.6+1.3*d.y)*(1.-.88*way.y);q.xy=mat2(cos(turn),-sin(turn),sin(turn),cos(turn))*q.xy;
  }
  float loose=1.-e,thin=1.;
- if(out_>0.){loose=min(1.,out_*.8);
+ if(out_>0.){loose=min(1.,out_*mix(.8,8.,burst));
   if(shape==0){q=at+vec3(9.+10.*d.x,3.+6.*(d.y-.3),7.*(d.z-.2))*out_*out_*.9;thin=1.-smoothstep(1.4,2.6,out_);}
-  else{float f=smoothstep(0.,1.,out_/2.6);q=mix(at,shapeOf(uv,p,st.r*1.2),f)+vec3(0.,0.,9.*sin(f*3.14)*(d.z-.3));}}
+  else{float f=smoothstep(mix(0.,.25,burst),1.,out_/mix(2.6,3.2,burst));q=mix(at,shapeOf(uv,p,st.r*1.2),f)+vec3(0.,0.,9.*sin(f*3.14)*(d.z-.3));}}
  vec3 x=was.xyz,v=ran.xyz,off=x-q;float far=length(off),knocked=sits*smoothstep(.1,1.2,far);
  // The pull home: firm where it has to land on time, soft where it's free, and softest for one that was knocked off.
- float firm=out_>0.&&(shape==2||shape==4)?1.:out_>0.&&shape==5?1.6:0.,pull=mix(mix(95.,mix(13.,34.,firm),loose),5.,knocked),drag=2.*sqrt(pull)*mix(.95,.6,max(loose,knocked));
+ float firm=out_>0.&&(shape==2||shape==4)?1.:out_>0.&&shape==5?1.6:0.,pull=mix(mix(95.,mix(13.,34.,firm),loose),5.,knocked); // thrown, they fly free for a moment before anything calls them
+ pull*=mix(1.,mix(.06,1.,smoothstep(.5,2.6,out_)),burst*step(.0001,out_));float drag=2.*sqrt(pull)*mix(.95,.6,max(loose,knocked));
  vec3 force=-off*pull-v*drag;
  float free=max(loose,knocked);
  force+=flow(x*(1.+.2*bass)+d.xyz*3.,T*.7)*free*(4.+30.*tune)*max(.12,1.-.45*firm*firm);        // the melody stirs,
@@ -76,6 +79,7 @@ void main(){
  vec3 out3=normalize(vec3(p.x+(d.x-.5)*6.,p.y+(d.z-.5)*6.,9.+8.*d.w));if(shape>0&&out_>1.5)out3=normalize(x+vec3(.01));
  v+=out3*push*luck*mix(17.*ring,7.+9.*d.z,loose)*(.5+d.w);
  v+=(d.zxy-.5)*vec3(1.,.8,.7)*snap*luck*mix(9.,13.,loose);
+ if(burst>.5&&out_>0.&&out_<=dt*1.01)v=normalize(vec3(p*(.6+.5*d.y)+(d.xz-.5)*9.,5.+13.*d.w*d.w))*(16.+44.*d.z*d.z)*(1.15-.45*R0);
  x+=v*dt;
  float still=sits*(1.-smoothstep(.25,1.3,length(x-q)));                              // sat, and behind the sharp cover: not needed
  float land_=exp(-pow((age-t1)/.13,2.))*step(.01,k);
@@ -103,11 +107,11 @@ layout(location=0)in vec2 at;layout(location=1)in float relief;out vec2 uv;out m
 void main(){uv=at;float w;vec3 q=home(at,relief,w);q.z-=.12*(1.-whole());lifted=w;shade=1.;
  if(flip>.5){float h=q.y-ground;q.y=ground-h;shade=.30*exp(-max(0.,h)*.07);}gl_Position=view*vec4(q,1.);})";
     static constexpr const char* PRINT = R"(
-precision highp float;in vec2 uv;in mediump float shade,lifted;uniform mediump sampler2D cover,landing,dust,film;uniform float shows;uniform vec4 way;uniform float age,dark;out vec4 o;
+precision highp float;in vec2 uv;in mediump float shade,lifted;uniform mediump sampler2D cover,landing,dust,film;uniform float shows;uniform vec4 way;uniform float age,dark,burst;out vec4 o;
 void main(){
 #if LOOSE
  float die=texture(dust,uv).r;
- if(age<dot(texture(landing,uv),way)*11.25||age>22.5+2.*(uv.x*.55+(1.-uv.y)*.45)+.5*die)discard;
+ if(age<dot(texture(landing,uv),way)*11.25||age>22.5+mix(2.*(uv.x*.55+(1.-uv.y)*.45)+.5*die,.3*length(uv-.5)+.12*die,burst))discard;
 #endif
  vec3 c=texture(cover,vec2(uv.x,1.-uv.y)).rgb;
  if(shows>0.)c=mix(c,texture(film,vec2(.5+(uv.x-.5)*.5625,uv.y)).rgb,shows);
@@ -143,6 +147,8 @@ void main(){vec3 c=texture(room,v).rgb;if(shows>0.){vec2 q=v-.5;c=mix(c,texture(
     std::unique_ptr<Cover> now, next;
     double age = 0, yaw = 0, up = 0.1, far = 95, aim = 0;
     int way = 0;
+    double tense = 0;   // the bass is gone, and may come back any moment
+    bool burst = false; // it did, and this is how the cover went
 
     void dress() {
         now = std::move(next);
@@ -273,11 +279,23 @@ public:
         double off = std::fmod(std::fmod(age - m.clock, BEAT) + BEAT * 1.5, BEAT) - BEAT / 2;
         age = std::max(0.0, age - off * near(m.dt, 3));
         if (age > (shape == AWAY && age > WIND ? BLOWN : CYCLE) || !now) {
+            burst = false;
             if (now) age = 0, way = (way + 1) & 3, shape = AWAY;
             if (next) dress();
             if (!now) return;
         }
-        if (age < WIND && beatsOf(age - m.dt) < 35 && beatsOf(age) >= 35) choose();
+        if (age < WIND && !burst && beatsOf(age - m.dt) < 35 && beatsOf(age) >= 35) choose();
+
+        // The bass comes back: a whole cover bursts, all of it at once. Anything else is thrown about.
+        const Drop& drop = m.drop;
+        const bool sat = age > 20 * BEAT && age < WIND;
+        tense += ((sat ? drop.coming : 0) * (m.gentle ? 0.4 : 1) - tense) * near(m.dt, drop.landed ? 30 : 4);
+        const bool thrown = drop.landed && !m.gentle;
+        if (thrown && sat) {
+            if (age < 35 * BEAT) choose();
+            if (shape == AWAY && !(next && !next->quiet)) choose();
+            age = WIND + 0.001, burst = true;
+        }
 
         frame++;
         // While the cover is whole, a third of the grains are enough for the drums to knock off.
@@ -289,7 +307,8 @@ public:
         double facing = (shaped && shape == DEEP ? 0.75 : 0.42) * std::sin(m.motion * (shaped && shape == DEEP ? 0.5 : 0.24)) * 0.8 * (0.45 + 0.9 * lift), wide = 0.88 + 0.2 * lift + 0.1 * m.song.surge, ease = near(m.dt, 1.7);
         yaw += std::atan2(std::sin(facing - yaw), std::cos(facing - yaw)) * near(m.dt, 2.2);
         up += ((shaped && shape == OCEAN ? 0.26 : shaped && shape == PLANET ? 0.14 : 0.05) - up) * ease;
-        far += ((80 - 23 * finished) * wide - far) * ease;
+        far += ((80 - 23 * finished) * wide * (1 - 0.13 * tense) - far) * ease;
+        if (thrown) far *= 1.16; // and you are knocked back a little
         aim += (-1.5 - aim) * ease;
         double e = clamp(up + 0.05 * std::sin(m.motion * 0.4), 0.03, 1.5), d = far * (1 - 0.017 * m.punch);
         float view[16];
@@ -305,7 +324,7 @@ public:
         auto common = [&](Program& p, bool flip) {
             p.use();
             glUniformMatrix4fv(p["view"], 1, GL_FALSE, view);
-            p.set("T", m.motion), p.set("age", age), p.set("bass", m.bass), p.set("ground", FLOOR), p.set("flip", flip ? 1.0 : 0.0), p.set("H", 0);
+            p.set("T", m.motion), p.set("age", age), p.set("tense", tense), p.set("burst", burst ? 1.0 : 0.0), p.set("bass", m.bass), p.set("ground", FLOOR), p.set("flip", flip ? 1.0 : 0.0), p.set("H", 0);
             glUniform4f(p["way"], way == 0, way == 1, way == 2, way == 3);
         };
         auto throwGrains = [&](Program& p, bool flip, int n, double glow) {
@@ -324,7 +343,7 @@ public:
         common(move, false);
         const Parts& parts = m.parts;
         const double calm = m.gentle ? 0.35 : 1;
-        move.set("dt", std::min(0.034, m.dt)), move.set("kick", m.kick), move.set("push", m.kickHit * calm * (0.55 + 0.6 * lift)), move.set("snap", m.snareHit * calm * (0.5 + 0.6 * lift));
+        move.set("dt", std::min(0.034, m.dt)), move.set("kick", m.kick), move.set("push", (thrown ? 3 : m.kickHit) * calm * (0.55 + 0.6 * lift)), move.set("snap", m.snareHit * calm * (0.5 + 0.6 * lift));
         move.set("hiss", parts.hat * calm), move.set("tune", parts.melody * calm), move.set("pitch", parts.height), move.set("fresh", fresh ? 1.0 : 0.0), move.set("shape", shape);
         move.set("grow", std::sqrt(double(MOST) / count));
         const bool first = fresh; // everyone, once: those not used now may be later
@@ -347,7 +366,7 @@ public:
         glBindFramebuffer(GL_FRAMEBUFFER, small.frame);
         glViewport(0, 0, small.w, small.h);
         room.use();
-        room.set("spill", 4), room.set("cover", 1), room.set("t", m.motion), room.set("dark", now->dark), room.set("beat", m.punch), room.set("k", m.keys + 0.3 * m.bass);
+        room.set("spill", 4), room.set("cover", 1), room.set("t", m.motion), room.set("dark", now->dark), room.set("beat", m.punch + 1.6 * drop.fall - 0.5 * tense), room.set("k", m.keys + 0.3 * m.bass);
         room.set("wide", double(to.w) / to.h);
         glUniform3fv(room["a"], 1, now->wall), glUniform3fv(room["b"], 1, now->wall + 3);
         fill();
