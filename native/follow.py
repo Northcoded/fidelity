@@ -204,8 +204,10 @@ class Follow:
             self.album = self.song = self.candidate = self.checked = self.previous = None
             self.others, self.heard, self.misses, self.failures = [], [], 0, 0
             if ear.music:
-                self.started = self.now()
-                self.later(FIRST)
+                # Being sure that it's music took a moment. What was heard meanwhile counts: the first clip can go sooner.
+                ago = min(8, getattr(ear, "ago", 0))
+                self.started = self.now() - ago
+                self.later(max(0, FIRST - ago))
             else:
                 self.next = NEVER
         if ear.gaps != self.gaps:

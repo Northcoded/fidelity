@@ -15,6 +15,9 @@ public:
     long hops = 0;
     int gaps = 0, starts = 0;
     bool music = false;
+    // Not in listener.js: main.cpp closes this until it's sure that it hears music. Then nothing moves to it.
+    double open = 1;
+    bool heard() const { return music && open > 0.02; }
 
     explicit Listener(double sr) : hz(sr / H), rate(sr) {
         for (int i = 0; i < N; i++) win[i] = float(0.5 - 0.5 * std::cos((6.283185307 * i) / (N - 1)));
@@ -47,7 +50,7 @@ public:
     }
     Envelope env(double ago) const {
         ago = std::max(0.0, ago);
-        return {at(hk, ago), at(hh, ago), at(hm, ago), at(hp, ago)};
+        return {at(hk, ago) * open, at(hh, ago) * open, at(hm, ago) * open, at(hp, ago) * open};
     }
     double level() const { return std::min(1.15, (smp / avg) * 0.58) * active; }
     double phase() const {
