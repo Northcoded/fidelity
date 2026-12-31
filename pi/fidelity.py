@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Runs Fidelity on the Pi and keeps it up to date.
 
-  fidelity speed        how fast each visual draws
+  fidelity speed        how fast each visual draws, including frame stalls and GPU timing
+  fidelity hdmi         connector, EDID, modes and KMS startup diagnostics
   fidelity objects      3D objects from your covers (setup <your Discogs name> to begin)
   fidelity doctor       sample CPU, display, capture and Pi health
   fidelity status       what is running, and how well
@@ -412,7 +413,7 @@ def judge():
         return
     if dark():
         return  # nobody can have seen it
-    silent = time.time() - max(page.get("time", 0), since, load("kiosk-start.json").get("time", 0))
+    silent = time.time() - max(page.get("time", 0), since, load("kiosk-start.json").get("time", 0), load("monitor.json").get("display_return", 0))
     if silent > PATIENCE and systemctl("is-active", "--quiet", "fidelity-tv.service").returncode == 0:
         go_back(f"{version[:8]} never appeared on the TV.")
 
@@ -441,6 +442,28 @@ def verify(folder):
 def displays():
     return [f.parent.name for f in DRM.glob("card*-HDMI-A-*/status")
             if f.read_text().strip() == "connected"]
+
+
+def hdmi_report():
+    """Read-only diagnostics, including connected-but-no-mode and an explicit boot override."""
+    for port in sorted(DRM.glob("card*-HDMI-A-*")):
+        say(port.name)
+        for key in ("status", "enabled", "edid", "modes"):
+            try:
+                raw = (port / key).read_bytes()
+                value = f"{len(raw)} bytes" if key == "edid" else ", ".join(raw.decode(errors="replace").splitlines()[:8]) or "(empty)"
+            except OSError:
+                value = "unavailable"
+            say(f"  {key:8} {value}")
+    try:
+        forced = [arg for arg in Path("/proc/cmdline").read_text().split() if arg.startswith("video=")]
+        say("Boot mode: " + (" ".join(forced) or "automatic (no video= override)"))
+    except OSError:
+        pass
+    alive = tv_report()
+    if alive.get("time"):
+        say(f"Renderer: {'waiting for a picture' if alive.get('waiting_display') else 'reported frames'}; report age {max(0, time.time() - alive['time']):.0f}s")
+    say("A successful render report does not prove the TV has locked to the HDMI signal.")
 
 
 def dark():
@@ -525,8 +548,13 @@ def monitor():
     if active and fresh:
         old["attempts"] = 0
     returned = old.get("connected") == []
+    native_alive = load("tv.json").get("with") == "native" and 0 <= now - reported < 6 and reported >= booted
+    if returned and native_alive:
+        # The native app watches hotplug itself; give it time to choose the connector and modes.
+        old["display_return"] = now
+    grace = native_alive and now - old.get("display_return", 0) < TV_PATIENCE
     stalled = now - max(since, reported, last_restart, booted) > TV_PATIENCE
-    frozen = page.get("frame_age", 0) > TV_PATIENCE * 1000 and reported > booted and now - last_restart > TV_PATIENCE
+    frozen = page.get("frame_age", 0) > TV_PATIENCE * 1000 and reported > booted and now - max(last_restart, booted) > TV_PATIENCE
     # A failed unit was started previously by the graphical session. Require
     # a retained display environment; never start the kiosk from SSH alone.
     alone = direct()
@@ -534,11 +562,11 @@ def monitor():
         env = systemctl("show-environment").stdout
         if not any(line.startswith(("WAYLAND_DISPLAY=", "DISPLAY=")) for line in env.splitlines()):
             return
-    problem = failed or stalled or frozen
+    problem = failed or (not grace and (stalled or frozen))
     # Quickly at first, then less often, but never give up: nobody should have to pull the HDMI cable to get it going.
     wait = TV_PATIENCE if alone else RETRIES[min(old.get("attempts", 0), len(RETRIES) - 1)]
     retry_due = not last_restart or now - last_restart > wait
-    if (returned and active and now-booted > TV_PATIENCE) or (problem and retry_due):
+    if (returned and active and not native_alive and now-booted > TV_PATIENCE) or (problem and retry_due):
         why = "HDMI returned" if returned and active else "Kiosk service failed" if failed else "TV page stopped responding"
         say(why + ".")
         if not (returned and active):
@@ -725,6 +753,11 @@ def update(repair=False, restarting=False):
 def preview():
     version = f"preview-{int(time.time() * 1000)}"
     unpack(sys.stdin.buffer.read(), version)
+    app = RELEASES / version / "native/app.py"
+    binary = CURRENT / "native/fidelity-native"
+    if app.is_file() and binary.is_file() and "--listen-only" in app.read_text() and b"listen-only" not in binary.read_bytes():
+        shutil.rmtree(RELEASES / version)
+        sys.exit("This preview needs the new native audio protocol. Install its matching native build first.")
     for name in PROGRAM:  # only GitHub builds it, so it's the one from the last version
         if (CURRENT / "native" / name).is_file() and (RELEASES / version / "native").is_dir():
             shutil.copy2(CURRENT / "native" / name, RELEASES / version / "native" / name)
@@ -899,12 +932,14 @@ def tv():
     """Put a picture on the TV, and keep it there. It only ends when it's asked to."""
     alone, failures = direct(), 0
     while release := best():
-        if dark():
+        # New native app keeps audio alive before HDMI is present. An older
+        # rollback still expects the launcher to wait for the screen.
+        if "--listen-only" not in (release / "native/app.py").read_text() and dark():
             say("The TV is off or not connected. Waiting for it.")
             while dark():
                 time.sleep(1)
             if not alone:
-                time.sleep(2)  # the desktop has to notice, too
+                time.sleep(2)
         began = time.monotonic()
         save("kiosk-start.json", {"time": time.time()})
         save("tv.json", {"with": "native", "version": release.name})
@@ -999,7 +1034,7 @@ def drill():
 
     if not drawing(time.time() - 10):
         sys.exit("There's no native picture on the TV now, so there's nothing to break. See: fidelity status")
-    app, program, server = r"native/app\.py --service", r"native/fidelity-native", r"current/server\.py"
+    app, program, server = r"native/app\.py --service", r"native/fidelity-native( --owned)? --visual", r"current/server\.py"
     bad = 0
     for what, how, whom in (("The drawing crashes", signal.SIGKILL, program), ("The drawing freezes", signal.SIGSTOP, program),
                             ("Fidelity itself crashes", signal.SIGKILL, app), ("Fidelity itself freezes", signal.SIGSTOP, app), ("The server crashes", signal.SIGKILL, server)):
@@ -1048,7 +1083,16 @@ def status():
         say(f"TV build  {page['version'][:8]} (installed {version[:8]})")
     if page.get("idle"):
         say("Display   idle")
-    say(f"TV        {page.get('fps')} fps, {page.get('scene')} at {page.get('height')}p")
+    if page.get("waiting_display"):
+        say("TV        waiting for the HDMI display or its first picture")
+    else:
+        say(f"TV        {page.get('fps')} fps, {page.get('scene')} at {page.get('height')}p")
+    if page.get("audio_pid"):
+        say(f"Audio     independent capture process {page['audio_pid']}, report age {page.get('audio_age', 0)} ms")
+    if p := page.get("profile"):
+        gpu = p.get("gpu_p95")
+        say(f"Frames    p95 {p.get('frame_p95')} ms · p99 {p.get('frame_p99')} ms · max {p.get('frame_max')} ms · GPU p95 {gpu if gpu is not None else 'unavailable'} · {p.get('stalls')} stalls")
+        say(f"Render    CPU submission p95 {p.get('cpu_p95')} ms · swap p95 {p.get('swap_p95')} ms · command max {p.get('command_max')} ms")
     if page.get("projectm"):
         pm = page["projectm"]
         say(f"Preset    {pm.get('preset')} · {pm.get('engine', 'main')} · {pm.get('loads')} loads · WASM heap {pm.get('heap_mb')} MiB")
@@ -1188,6 +1232,8 @@ def main():
         os.execv(sys.executable, [sys.executable, str(CURRENT / "native/objects.py"), *sys.argv[2:]])
     if command == "doctor":
         return doctor()
+    if command == "hdmi":
+        return hdmi_report()
     if command == "status":
         return status()
     if command in ("gpu", "projectm-bench"):
