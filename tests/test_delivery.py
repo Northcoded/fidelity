@@ -1,5 +1,7 @@
 """Runs the real updater, server and ./dev against a pretend Pi: a temporary home folder, a local
 git repository in place of GitHub, and stand-ins for systemctl and ssh."""
+import hashlib
+import io
 import json
 import os
 import shutil
@@ -7,6 +9,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -316,6 +319,92 @@ class PretendPi(unittest.TestCase):
         self.fidelity("uninstall")
         self.assertFalse((self.home / ".local/share/fidelity").exists())
         self.assertTrue((self.home / "fidelity-covers/a.jpg").exists())
+
+
+
+class NativePi(PretendPi):
+    """The same Pi, when there's a native program for it. None of the tests above run again here."""
+
+    def setUp(self):
+        super().setUp()
+        self.builds = self.home / "builds"
+        self.builds.mkdir()
+        self.env["FIDELITY_BUILDS"] = self.builds.as_uri()
+        self.state = self.home / ".local/share/fidelity/state"
+
+    def release(self, **files):
+        native = self.github / "native"
+        if not native.exists():
+            native.mkdir()
+            for name in ("app.py", "depth.py", "follow.py", "object.py", "objects.py", "qr.py"):
+                shutil.copy(ROOT / "native" / name, native)
+        return super().release(**files)
+
+    def build(self, version, says=None, spoil=False):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:gz") as tar:
+            for name, text in {"fidelity-native": "#!/bin/sh\necho native", "libprojectM-4.so.4": "lib", "projectM-LICENSE.txt": "LGPL", "VERSION": (says or version) + "\n"}.items():
+                info = tarfile.TarInfo("./" + name)
+                info.size = len(text)
+                tar.addfile(info, io.BytesIO(text.encode()))
+        (self.builds / f"{version}.tar.gz").write_bytes(out.getvalue())
+        (self.builds / f"{version}.tar.gz.sha256").write_text(("0" * 64 if spoil else hashlib.sha256(out.getvalue()).hexdigest()) + "  x\n")
+
+    def program(self):
+        return self.home / ".local/share/fidelity/current/native/fidelity-native"
+
+    def test_a_pi_with_a_browser_changes_over_once_the_record_ends(self):
+        self.page_says(self.first, ok=True, music=True)
+        self.fidelity("update")
+        self.assertFalse(self.program().exists())
+        self.build(self.first)
+        self.fidelity("update")
+        self.assertTrue(os.access(self.program(), os.X_OK))
+        self.assertFalse((self.home / "tv-restarted").exists())
+        self.page_says(self.first, ok=True, music=False)
+        self.fidelity("update")
+        self.assertTrue((self.home / "tv-restarted").exists())
+
+    def test_a_version_waits_for_its_program(self):
+        self.build(self.first)
+        self.page_says(self.first, ok=True)
+        self.fidelity("update")
+        second = self.release()
+        self.fidelity("update")
+        self.assertEqual(self.running(), self.first)
+        self.build(second, spoil=True)
+        self.assertIn("one piece", self.fidelity("update"))
+        self.assertEqual(self.running(), self.first)
+        self.build(second)
+        self.assertIn("Now on", self.fidelity("update"))
+        self.assertEqual(self.running(), second)
+        self.assertTrue(self.program().exists())
+
+    def test_a_program_from_another_version_is_refused(self):
+        self.build(self.first)
+        self.page_says(self.first, ok=True)
+        self.fidelity("update")
+        second = self.release()
+        self.build(second, says=self.first)
+        self.assertIn("another version", self.fidelity("update"))
+        self.assertEqual(self.running(), self.first)
+
+    def test_native_that_keeps_stopping_is_rolled_back(self):
+        self.build(self.first)
+        self.page_says(self.first, ok=True)
+        self.fidelity("update")
+        second = self.release()
+        self.build(second)
+        self.fidelity("update")
+        self.page_says(second, ok=False, error="the drawing program keeps stopping", kiosk=True)
+        self.assertIn("keeps stopping", self.fidelity("update"))
+        self.assertEqual(self.running(), self.first)
+        self.assertTrue(self.program().exists())
+
+
+for name in dir(PretendPi):
+    if name.startswith("test_"):
+        setattr(NativePi, name, None)
 
 
 class CoverNames(unittest.TestCase):

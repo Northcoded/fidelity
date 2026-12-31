@@ -1,10 +1,9 @@
 name: Native Fidelity
 # Builds native/ for a 64-bit Raspberry Pi, on the same kind of processor and against Debian 12, so that it runs on
-# Raspberry Pi OS from Bookworm on. From the branch native-first it also goes where native/try.sh fetches it.
+# Raspberry Pi OS from Bookworm on. Every version on main gets one, and Pis wait for it before they change to that version.
 on:
   push:
-    branches: [native-first]
-    paths: [native/**, app/js/listener.js, app/js/names.js, app/js/scenes/liquid.js, .github/workflows/native-app.yml]
+    branches: [main]
   pull_request:
     paths: [native/**, app/js/listener.js, app/js/scenes/liquid.js, .github/workflows/native-app.yml]
 permissions:
@@ -105,6 +104,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release view native-trial >/dev/null 2>&1 || gh release create native-trial --prerelease --target "$GITHUB_SHA" --title "Native trial" \
-            --notes "A test build of native Fidelity for a 64-bit Raspberry Pi 4. See native/README.md on the branch native-first. The normal Fidelity doesn't use it."
-          gh release upload native-trial fidelity-native-arm64.tar.gz fidelity-native-arm64.tar.gz.sha256 --clobber
+          gh release view native-builds >/dev/null 2>&1 || gh release create native-builds --prerelease --target "$GITHUB_SHA" --title "Native builds" \
+            --notes "The native program for 64-bit Raspberry Pis, for each recent version. Fidelity fetches these by itself."
+          mv fidelity-native-arm64.tar.gz "$GITHUB_SHA.tar.gz"
+          sha256sum "$GITHUB_SHA.tar.gz" > "$GITHUB_SHA.tar.gz.sha256"
+          # The sum last: a Pi looks for that first.
+          gh release upload native-builds "$GITHUB_SHA.tar.gz" --clobber
+          gh release upload native-builds "$GITHUB_SHA.tar.gz.sha256" --clobber
+          # The last twenty are plenty.
+          gh release view native-builds --json assets -q '.assets | sort_by(.createdAt) | reverse | .[40:] | .[].name' |
+            while read -r old; do gh release delete-asset native-builds "$old" --yes; done

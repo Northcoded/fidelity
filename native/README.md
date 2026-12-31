@@ -1,25 +1,26 @@
 # Fidelity, native
 
-Fidelity on a Raspberry Pi 4 with no browser in between. It's being built up here, on the branch `native-first`, until it does
-everything the web version does. The normal Fidelity doesn't use anything in this folder.
+Fidelity on a Raspberry Pi 4 with no browser in between. This is what a 64-bit Pi shows. The browser version is for other computers.
 
 **What it has now:** four visuals (your cover, building itself out of grains, a lava lamp, Liquid, and the real projectM), naming records and following them,
 the info card, lyrics, album correction, sides, listening counts, the menu, the TV's remote, phones as a remote, and the
 clock when nothing is playing. **What it doesn't have yet:** the other visuals, changing visual by itself, and themes.
 
-## Use it
+## How it gets to the TV
 
-On a Pi with 64-bit Raspberry Pi OS that already runs Fidelity, with the TV on, over SSH:
+The normal installer puts it there (see the main README). GitHub builds the program for every version on `main`, in about three
+minutes, and a Pi doesn't change to a version before its program is there. It changes over when the record ends. If a version
+doesn't get a picture on the TV, the last good one comes back. If even that can't be kept going and Chromium is installed, the
+browser version takes over until the next version.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Northcoded/fidelity/native-first/native/try.sh | bash            # until Ctrl+C
-curl -fsSL https://raw.githubusercontent.com/Northcoded/fidelity/native-first/native/try.sh | bash -s stay    # until the Pi restarts
-systemctl --user stop fidelity-native                                                                         # or choose Web version in its menu
-python3 ~/.local/share/fidelity-native/app.py speed                                                           # how smoothly it runs
+~/.local/bin/fidelity status    # what is running, and how well
+~/.local/bin/fidelity speed     # how fast each visual draws
+~/.local/bin/fidelity logs      # what it says
 ```
 
-The same command fetches the newest version. When it stops, for whatever reason, the web version comes back. It's one
-folder, `~/.local/share/fidelity-native`, and its settings are in `~/.local/share/fidelity/state/native.json`.
+Settings are in `~/.local/share/fidelity/state/native.json`. `./dev tv` shows changes to the Python here on the TV at once;
+changes to `src/` have to be built by GitHub.
 
 ## What moves, and why
 
@@ -39,10 +40,10 @@ folder, `~/.local/share/fidelity-native`, and its settings are in `~/.local/shar
 - **Objects.** What's on a cover can become a real thing: the grains leave the cover, build it, turn with it, and go back.
   They're in `~/fidelity-objects`, called `Artist - Album.shape`. The back of one is a guess, so it never stands in for the cover.
   [`objects.py`](objects.py) has Tripo make them: for every record you add to your Discogs collection, and for any you pick with
-  *Make 3D object* in the menu while it plays. `python3 ~/.local/share/fidelity-native/objects.py setup <your Discogs name>`
+  *Make 3D object* in the menu while it plays. `~/.local/bin/fidelity objects setup <your Discogs name>`
   asks for a Tripo API key and a Discogs token, once, and keeps them on the Pi in a file only you can read. It costs Tripo API
   credits, about 30 each, and stops at five a month unless you say another number after your name. Records you had already
-  aren't sent. The cover goes to Tripo. Run `objects.py` with nothing after it to see how it stands. You can also make one by
+  aren't sent. The cover goes to Tripo. `fidelity objects` shows how it stands. You can also make one by
   hand, from any model, with [`object.py`](object.py).
 - **projectM** plays the four presets here, your own in `~/.local/share/fidelity/state/projectm/`, and a whole collection from
   `~/.local/share/fidelity/state/projectm.zip`. A new one comes on every minute. Ones that don't work are skipped from then on.
@@ -58,8 +59,8 @@ permissions are the same in both. Sound is never saved.
   web version does. `tests/drop.py`: drops
   are heard, and only drops. `tests/parts.py`: each
   instrument is heard as itself. `tests/colours.py`: a cover's colours reach the screen untouched.
-- GitHub builds the Pi's version on every push to `native-first`, with SDL built in, and puts it in the release
-  [`native-trial`](https://github.com/Northcoded/fidelity/releases/tag/native-trial).
+- GitHub builds the Pi's version for every push to `main`, with SDL built in, and puts it in the release
+  [`native-builds`](https://github.com/Northcoded/fidelity/releases/tag/native-builds).
 
 ## Later
 

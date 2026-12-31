@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Native Fidelity: everything except the drawing and the listening, which fidelity-native does.
 
-  app.py            show it on the TV, until Ctrl+C or "Web version" in its menu
+  app.py --service  as the TV's own service: how pi/fidelity.py starts it
+  app.py            show it on the TV until Ctrl+C, and then put the service back
   app.py --any      the same, on whatever computer this is
   app.py speed      how smoothly it has been running, to read or to paste
 
@@ -36,6 +37,7 @@ from follow import Follow, plain  # noqa: E402
 STATE = Path(os.environ.get("FIDELITY_STATE", Path.home() / ".local/share/fidelity/state"))
 COVERS = Path(os.environ.get("FIDELITY_COVERS", Path.home() / "fidelity-covers"))
 VIDEOS = Path(os.environ.get("FIDELITY_VIDEOS", Path.home() / "fidelity-videos"))
+RELEASE = (HERE.parent / "VERSION").read_text().strip() if "--service" in sys.argv and (HERE.parent / "VERSION").is_file() else None  # part of an installed Fidelity, and not a trial
 SERVER = "http://127.0.0.1:" + os.environ.get("FIDELITY_PORT", "8080")
 TV = "fidelity-tv.service"
 VISUALS = (("living-build", "Your cover", "build"), ("lavalamp", "Lava lamp", "lamp"), ("liquid", "Liquid", "liquid"), ("projectm", "projectM", "milk"))  # what phones call it, its name, and what fidelity-native calls it
@@ -48,6 +50,14 @@ local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 def say(text=""):
     print(text, flush=True)
+
+
+def installed():
+    """The version that should be on the TV: pi/fidelity.py points at it."""
+    try:
+        return (STATE.parent / "current/VERSION").read_text().strip()
+    except OSError:
+        return None
 
 
 def systemctl(*command):
@@ -234,7 +244,8 @@ class App:
         self.code_until, self.choosing, self.albums = 0, False, None
         self.told, self.told_at, self.beat_at = "", 0, 0
         self.stage_busy = False
-        self.speeds, self.speed_at = {}, time.monotonic()
+        self.speeds, self.speed_at, self.stat_at = {}, time.monotonic(), time.monotonic()
+        self.changed, self.checked = False, time.monotonic()
         self.wearing, self.depth_busy, self.depth_problem = None, threading.Lock(), ""
         self.video, self.playing, self.video_at = None, None, 0
         self.maker_at, self.making, self.sure_until = time.monotonic() + 90, {}, 0
@@ -678,7 +689,7 @@ class App:
             ("System", "Idle", self.choice("Idle"), None, step("Idle")),
             ("System", "Phone remote", None, None, lambda by: self.invite()),
             ("System", "Details", None, self.settings.get("details", False), flip("details", False)),
-            ("System", "Web version", None, None, lambda by: setattr(self, "quit", True)),
+            *([] if RELEASE else [("System", "Web version", None, None, lambda by: setattr(self, "quit", True))]),
         ]  # fmt: skip
 
     def open_menu(self, on=True):
@@ -872,9 +883,9 @@ class App:
                 if isinstance(answer, Exception):
                     self.told = ""
             self.work(lambda: ask("/api/stage", text.encode(), 4), then)
-        if now - self.beat_at > 10 and self.stat:
+        if now - self.beat_at > 10 and self.stat and (now - self.stat_at < 40 or not RELEASE):  # no pictures, no sign of life
             self.beat_at, s, f = now, self.stat, self.follow
-            beat = {"version": "native", "ok": True, "fps": 0 if self.idle() else round(s.get("fps", 0)), "target_fps": 60, "scene": "native-" + self.visual[2], "height": s.get("height"), "idle": self.idle(),
+            beat = {"version": RELEASE or "native", "ok": True, "kiosk": bool(RELEASE), "frame_age": round((now - self.stat_at) * 1000), "fps": 0 if self.idle() else round(s.get("fps", 0)), "target_fps": 60, "scene": "native-" + self.visual[2], "height": s.get("height"), "idle": self.idle(),
                     "music": self.ear.music, "bpm": s.get("bpm"), "sound": round(self.ear.db), "room": round(self.ear.floor), "mic": self.mic, "render_sample": not self.idle(), "names": f.state if f else "not naming records"}  # fmt: skip
             self.work(lambda: ask("/api/heartbeat", beat, 5))
 
@@ -935,7 +946,7 @@ class App:
                 music, self.ear.gaps, self.ear.db, self.ear.floor = said["ear"]
                 self.ear.music = bool(music)
             elif "stat" in said:
-                self.stat = said
+                self.stat, self.stat_at = said, time.monotonic()
                 self.keep_speed()
             elif "key" in said:
                 self.press(said["key"])
@@ -974,6 +985,12 @@ class App:
             if self.settings.get("history", False):
                 self.plays.tick(now, self.follow.verified, self.follow.album, ear.music and ear.db >= ear.floor + 6)
 
+        if RELEASE and now - self.checked > 5:
+            self.checked, new = now, installed()
+            # A new version waits for the record to end. Work in progress (./dev tv) doesn't.
+            if new and new != RELEASE and (new.startswith("preview-") or RELEASE.startswith("preview-") or not ear.music and now - self.quiet_since > 4):
+                say(f"Changing to {new[:8]}.")
+                self.quit = self.changed = True
         self.play_video()
         if now > self.maker_at:
             self.maker_at = now + 6 * 3600
@@ -1014,10 +1031,10 @@ class App:
 
 
 def version():
-    try:
-        return (HERE / "VERSION").read_text().strip()[:8]
-    except OSError:
-        return "unpacked"
+    for file in (HERE / "VERSION", HERE.parent / "VERSION"):  # the trial, or an installed release
+        if file.is_file():
+            return file.read_text().strip()[:8]
+    return "unpacked"
 
 
 def speed():
@@ -1038,9 +1055,32 @@ def speed():
             pass
 
 
+def serve():
+    """As the TV's own service, started and watched over by pi/fidelity.py."""
+    env = desktop()
+    if not env:
+        sys.exit("The TV's desktop isn't running yet.")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    app = App(Path(os.environ.get("FIDELITY_NATIVE", HERE / "fidelity-native")), env)
+    try:
+        app.run()
+        if app.gave_up:
+            try:
+                ask("/api/heartbeat", {"version": RELEASE, "ok": False, "error": "the drawing program keeps stopping", "kiosk": True}, 5)
+            except OSError:
+                pass
+            sys.exit("Native Fidelity stopped.")
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        app.close()
+    sys.exit(75 if app.changed else 0)
+
+
 def main():
     if "speed" in sys.argv:
         return speed()
+    if RELEASE:
+        return serve()
     env = desktop() or (dict(os.environ) if "--any" in sys.argv else None)
     if not env:
         sys.exit("The TV's desktop isn't running, so there's nowhere to show it. Turn the TV on, restart the Pi, and try again.")

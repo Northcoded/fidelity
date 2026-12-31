@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Runs Fidelity on the Pi and keeps it up to date.
 
+  fidelity speed        how fast each visual draws
+  fidelity objects      3D objects from your covers (setup <your Discogs name> to begin)
   fidelity doctor       sample CPU, display, capture and Pi health
   fidelity status       what is running, and how well
   fidelity update       check for a new version now
@@ -16,11 +18,16 @@
 
 A new version is unpacked beside the old one and switched to in one step. The page reloads when the
 record ends, and has to report in before the version counts as good. If it doesn't, the old one comes back.
+
+On a 64-bit Pi, what's on the TV is the native program (native/). GitHub builds it for every version, and a version isn't
+installed before its program is there. A browser is only used where there is no such program, or if it can't be kept going.
 """
 import fcntl
+import hashlib
 import io
 import json
 import os
+import platform
 import re
 import shutil
 import signal
@@ -28,6 +35,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -44,6 +52,7 @@ PORT = int(os.environ.get("FIDELITY_PORT", "8080"))
 PATIENCE = 180  # seconds a page may stay silent before the version is blamed
 TV_PATIENCE = 45  # separate from release rollback
 RETRIES = (TV_PATIENCE, TV_PATIENCE, 300, 900, 1800)  # seconds between restarts of a TV page that won't come back; the last one repeats
+CHANGED = 75  # what native/app.py ends with when there is a new version to change to
 UNTESTED = 1800  # seconds to wait for a new version's test results before going without them
 
 
@@ -75,6 +84,83 @@ def save(name, value):
 
 def current():
     return CURRENT.resolve().name if CURRENT.is_symlink() else None
+
+
+# ---------- the native program
+
+PROGRAM = ("fidelity-native", "libprojectM-4.so.4", "projectM-LICENSE.txt")  # what a build adds to native/ in a release
+
+
+def native_address():
+    """Where the builds for this computer are, or None if there are none."""
+    if given := os.environ.get("FIDELITY_BUILDS"):
+        return given
+    repo = re.search(r"github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", SOURCE)
+    return f"https://github.com/{repo[1]}/releases/download/native-builds" if repo and platform.machine() == "aarch64" and sys.maxsize > 2**32 else None
+
+
+def native_ready(release=None):
+    release = release or CURRENT.resolve()
+    return all((release / "native" / name).is_file() for name in ("app.py", "fidelity-native")) and release.name not in load("native-bad.json").get("bad", [])
+
+
+def fetch_native(version, timeout=120):
+    """This version's program. None if it isn't there yet."""
+    address = f"{native_address()}/{version}.tar.gz"
+    try:
+        with urllib.request.urlopen(address + ".sha256", timeout=timeout) as reply:
+            wanted = reply.read(200).decode().split()[0]
+        with urllib.request.urlopen(address, timeout=timeout) as reply:
+            data = reply.read()
+    except urllib.error.HTTPError as problem:
+        if problem.code == 404:
+            return None
+        raise
+    if hashlib.sha256(data).hexdigest() != wanted:
+        raise OSError("The native program didn't arrive in one piece")
+    return data
+
+
+def add_native(archive, release, version):
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        def inside(name):
+            return tar.extractfile("./" + name).read()
+        if inside("VERSION").decode().strip() != version:
+            raise RuntimeError("the native program is from another version")
+        # The program itself last: once it's there, everything is.
+        for name in reversed(PROGRAM):
+            fresh = release / "native" / (name + ".new")
+            with fresh.open("wb") as out:
+                out.write(inside(name))
+                out.flush()
+                os.fsync(out.fileno())
+            fresh.chmod(0o755 if name == PROGRAM[0] else 0o644)
+            os.replace(fresh, release / "native" / name)
+
+
+def playing():
+    page = load("heartbeat.json")
+    return bool(page.get("music")) and time.time() - load_time(page) < 60
+
+
+def go_native():
+    """A Pi that still has a browser on its TV changes over, between records."""
+    version, release = current(), CURRENT.resolve()
+    if not native_address() or not (release / "native/app.py").is_file() or version in load("native-bad.json").get("bad", []):
+        return
+    if not (release / "native/fidelity-native").is_file():
+        archive = fetch_native(version)
+        if not archive:
+            return
+        add_native(archive, release, version)
+        say(f"The native program for {version[:8]} is here.")
+    if playing():
+        return
+    if systemctl("is-active", "--quiet", "fidelity-native.service").returncode == 0:  # the trial, native/try.sh
+        say("Ending the native trial: this is the real thing.")
+        systemctl("stop", "fidelity-native.service")
+    elif load("tv.json").get("with") == "browser" or not (STATE / "tv.json").exists():
+        systemctl("try-restart", "fidelity-tv.service")
 
 
 def server_answers(version, seconds=15):
@@ -142,7 +228,9 @@ def judge():
     if not server_answers(version, 5):
         go_back(f"{version[:8]} doesn't start.")
         return
-    silent = time.time() - max(page.get("time", 0), since)
+    if dark():
+        return  # nobody can have seen it
+    silent = time.time() - max(page.get("time", 0), since, load("kiosk-start.json").get("time", 0))
     if silent > PATIENCE and systemctl("is-active", "--quiet", "fidelity-tv.service").returncode == 0:
         go_back(f"{version[:8]} never appeared on the TV.")
 
@@ -171,6 +259,14 @@ def verify(folder):
 def displays():
     return [f.parent.name for f in Path("/sys/class/drm").glob("card*-HDMI-A-*/status")
             if f.read_text().strip() == "connected"]
+
+
+def dark():
+    """Is the TV off, or its cable out? Only if this computer can tell."""
+    try:
+        return any(Path("/sys/class/drm").glob("card*-HDMI-A-*/status")) and not displays()
+    except OSError:
+        return False
 
 
 def projectm_recovery():
@@ -263,6 +359,9 @@ def monitor():
         if not (returned and active):
             end_projectm(why)
         old.update(restart=now, attempts=old.get("attempts", 0) + 1)
+        if old["attempts"] > 3 and native_ready() and browser():
+            say("The native program can't be kept going, so a browser takes over until the next version.")
+            save("native-bad.json", {"bad": [*load("native-bad.json").get("bad", [])[-19:], current()]})
         # Save the attempt before invoking systemd, including when restart fails.
         save("monitor.json", {**old, "since": since, "connected": connected})
         if failed:
@@ -276,7 +375,7 @@ def monitor():
             save("monitor.json", snapshot)
 
 
-def unpack(archive, version):
+def unpack(archive, version, program=None):
     """Unpack next to the others, check it, and only then give it its name."""
     RELEASES.mkdir(parents=True, exist_ok=True)
     fresh = RELEASES / f".{version}"
@@ -286,6 +385,8 @@ def unpack(archive, version):
     verify(fresh)
     for script in ("server.py", "pi/fidelity.py"):
         compile((fresh / script).read_text(), script, "exec")
+    if program and (fresh / "native/app.py").is_file():
+        add_native(program, fresh, version)
     (fresh / "VERSION").write_text(version + "\n")
     shutil.rmtree(RELEASES / version, ignore_errors=True)
     fresh.rename(RELEASES / version)
@@ -384,18 +485,31 @@ def update(repair=False, restarting=False):
                     "fidelity-watchdog.timer": WATCHDOG_TIMER}
         if any(not (UNITS / name).is_file() or (UNITS / name).read_text() != spec for name, spec in expected.items()):
             setup()
+    if current() and not repair:
+        try:
+            go_native()
+        except (OSError, RuntimeError, KeyError, tarfile.TarError) as problem:
+            say(f"No native program yet: {problem}")
     git, version = fetch_release(timeout=8 if restarting else 120)
     state = load("state.json")
     if (version == current() and not repair) or version in state.get("bad", []):
         return
     if current() and not repair and not tested(version):
         return
+    program = None
+    if native_address() and version not in load("native-bad.json").get("bad", []):
+        try:
+            program = fetch_native(version, 20 if restarting else 120)
+        except OSError as problem:
+            say(f"Couldn't fetch the native program: {problem}")
+        if not program and native_ready():
+            return  # it's still being built, or GitHub is having a bad day: this version is fine meanwhile
     # A TV page that had already stopped can't change over by itself, and the new version would get the blame.
     stopped = 0 < load_time(tv_report()) < time.time() - TV_PATIENCE
     archive = subprocess.run([*git, "archive", "--format=tar", version], check=True, capture_output=True).stdout
     try:
-        unpack(archive, version)
-    except (RuntimeError, SyntaxError, tarfile.TarError) as problem:
+        unpack(archive, version, program)
+    except (RuntimeError, KeyError, SyntaxError, tarfile.TarError) as problem:
         save("state.json", {**state, "bad": [*state.get("bad", [])[-19:], version], "why": str(problem)})
         return say(f"Skipped {version[:8]}: {problem}")
     activate(version, restart=repair or restarting)
@@ -414,6 +528,9 @@ def update(repair=False, restarting=False):
 def preview():
     version = f"preview-{int(time.time() * 1000)}"
     unpack(sys.stdin.buffer.read(), version)
+    for name in PROGRAM:  # only GitHub builds it, so it's the one from the last version
+        if (CURRENT / "native" / name).is_file() and (RELEASES / version / "native").is_dir():
+            shutil.copy2(CURRENT / "native" / name, RELEASES / version / "native" / name)
     STATE.mkdir(parents=True, exist_ok=True)
     (STATE / "preview").touch()
     before = current()
@@ -576,14 +693,42 @@ def tv_start():
     restart()
 
 
+def browser():
+    return next(filter(None, map(shutil.which, ("chromium", "chromium-browser"))), None)
+
+
 def tv():
-    browser = next(filter(None, map(shutil.which, ("chromium", "chromium-browser"))), None)
-    if not browser:
-        sys.exit("Chromium isn't installed.")
+    while native_ready():
+        if dark():
+            say("The TV is off or not connected. Waiting for it.")
+            while dark():
+                time.sleep(2)
+            time.sleep(3)  # the desktop has to notice, too
+        save("kiosk-start.json", {"time": time.time()})
+        save("tv.json", {"with": "native", "version": current()})
+        if not server_answers(current() or "", 30):
+            sys.exit("Fidelity server not ready. Retrying.")
+        result = watch_over([sys.executable, str(CURRENT.resolve() / "native/app.py"), "--service"])
+        if result is None:
+            return  # asked to stop
+        if result != CHANGED:
+            sys.exit(f"Native Fidelity stopped ({result}).")
+    save("tv.json", {"with": "browser", "version": current()})
+    if not browser():
+        sys.exit("There is no native program for this version yet, and Chromium isn't installed.")
     if not server_answers(current() or "", 30):
         sys.exit("Fidelity server not ready. Retrying.")
-    # Keep a tiny supervisor as the service's main process. Even a Chromium
-    # exit code of zero is unexpected unless systemd asked us to stop.
+    # It keeps failing: perhaps because of the visual it was on. Start with the lightest one.
+    light = "&scene=vu" if load("monitor.json").get("attempts", 0) >= 2 else ""
+    result = watch_over([browser(), "--kiosk", "--no-first-run", "--noerrdialogs", "--disable-session-crashed-bubble", "--password-store=basic",
+        "--autoplay-policy=no-user-gesture-required", f"--user-data-dir={BASE / 'chromium'}", f"http://localhost:{PORT}/?listen&pi{light}"])  # fmt: skip
+    if result is not None:
+        sys.exit(f"Chromium exited unexpectedly ({result}).")
+
+
+def watch_over(command):
+    """Keep a tiny supervisor as the service's main process. Even an exit
+    code of zero is unexpected unless systemd asked us to stop: then it's None."""
     stopping, child = False, None
 
     def stop(signum, _frame):
@@ -595,17 +740,13 @@ def tv():
             except ProcessLookupError:
                 pass
 
-    # It keeps failing: perhaps because of the visual it was on. Start with the lightest one.
-    light = "&scene=vu" if load("monitor.json").get("attempts", 0) >= 2 else ""
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
-        child = subprocess.Popen([browser, "--kiosk", "--no-first-run", "--noerrdialogs", "--disable-session-crashed-bubble", "--password-store=basic",
-            "--autoplay-policy=no-user-gesture-required", f"--user-data-dir={BASE / 'chromium'}", f"http://localhost:{PORT}/?listen&pi{light}"])  # fmt: skip
+        child = subprocess.Popen(command)
         if stopping:
             stop(signal.SIGTERM, None)
         result = child.wait()
-        if not stopping:
-            sys.exit(f"Chromium exited unexpectedly ({result}).")
+        return None if stopping else result
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
@@ -762,6 +903,10 @@ def main():
         return
     if command == "logs":
         os.execvp("journalctl", ["journalctl", "--user", "-f", "-n", "50", "-u", "fidelity-web", "-u", "fidelity-update", "-u", "fidelity-tv", "-u", "fidelity-watchdog"])
+    if command == "speed":
+        os.execv(sys.executable, [sys.executable, str(CURRENT / "native/app.py"), "speed"])
+    if command == "objects":
+        os.execv(sys.executable, [sys.executable, str(CURRENT / "native/objects.py"), *sys.argv[2:]])
     if command == "doctor":
         return doctor()
     if command == "status":

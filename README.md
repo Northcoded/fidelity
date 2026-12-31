@@ -10,13 +10,17 @@ Early, and changing quickly. It follows live music, finds the beat, notices when
 
 ## Put it on a Raspberry Pi
 
-You need a Raspberry Pi 4 with Raspberry Pi OS (the version with a desktop), a USB microphone and a TV. On the Pi:
+You need a Raspberry Pi 4 with 64-bit Raspberry Pi OS (the version with a desktop), a USB microphone and a TV. On the Pi:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Northcoded/fidelity/main/pi/install.sh | bash
 ```
 
-It starts with the Pi and keeps itself up to date. Covers are found for you. To use your own instead, put them in `~/fidelity-covers`, named `Artist - Album (Year).jpg`.
+It starts with the Pi and keeps itself up to date. If the TV is off, it waits for it. A new version comes on when the record ends, and the last one that worked comes back if it doesn't.
+
+**What you see is the native program**, made for the Pi: see [native/README.md](native/README.md) for its visuals, your own videos, projectM presets, and 3D objects from your covers. The visuals and settings described further down belong to the browser version. That one is for other computers, and for a Pi that can't run the native program.
+
+Covers are found for you. To use your own instead, put them in `~/fidelity-covers`, named `Artist - Album (Year).jpg`.
 
 | TV remote or keyboard | |
 |---|---|

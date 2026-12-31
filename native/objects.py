@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Has a 3D object made of what's on a record's cover: for records you add on Discogs, and for any you pick.
 
-  objects.py setup <your Discogs name> [most a month]    asks for your two keys, and remembers which records you have now
-  objects.py                                             how it stands
+  fidelity objects setup <your Discogs name> [most a month]    asks for your two keys, and remembers which records you have now
+  fidelity objects                                              how it stands
 
 app.py runs the rest: "run" looks for new records and has them made, "run --pick" adds one. Tripo makes them, and is paid
 for each. So it never goes over the most a month, writes down that it's asking before it asks, and never asks twice for the
@@ -362,7 +362,7 @@ def setup(name, most):
 def main():
     if sys.argv[1:2] == ["setup"]:
         if len(sys.argv) < 3:
-            sys.exit("Say your Discogs name:  objects.py setup <name> [most a month]")
+            sys.exit("Say your Discogs name:  fidelity objects setup <name> [most a month]")
         STATE.mkdir(parents=True, exist_ok=True)
         with (STATE / "native-objects.lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -372,7 +372,7 @@ def main():
                 sys.exit(f"   {problem}\nNothing was saved. Run it again when that's sorted out.")
     keys = load(KEYS, {})
     if not keys:
-        sys.exit("Not set up yet:  objects.py setup <your Discogs name> [most a month]")
+        sys.exit("Not set up yet:  fidelity objects setup <your Discogs name> [most a month]")
     if sys.argv[1:2] == ["run"]:
         os.nice(15)
         with (STATE / "native-objects.lock").open("w") as lock:
