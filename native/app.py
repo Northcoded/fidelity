@@ -885,8 +885,9 @@ class App:
                     pass
                 self.presets = [*map(str, sorted(own)), *range(pack)]
             if not self.settings.get("milk works") and before is None:  # start with one of ours: no shaders of its own, so it asks the least
-                mine = str(HERE / "presets/Sea Glass.milk")
-                return mine, Path(mine).stem, mine
+                bad = self.settings.get("bad presets", [])
+                if mine := next((str(p) for p in sorted((HERE / "presets").glob("*.milk")) if str(p) not in bad), None):
+                    return mine, Path(mine).stem, mine
             bad = self.settings.get("bad presets", [])
             left = [p for p in self.presets if p not in bad and p not in self.been[-min(50, len(self.presets) // 2):]]
             which = before if before is not None else random.choice(left or self.presets)
