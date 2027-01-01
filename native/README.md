@@ -63,6 +63,8 @@ changes to `src/` have to be built by GitHub.
   *Video timing* in the menu moves it, and is remembered for each song. Needs `sudo apt install ffmpeg`.
 - **Objects.** What's on a cover can become a real thing: the grains leave the cover, build it, turn with it, and go back.
   They're in `~/fidelity-objects`, called `Artist - Album.shape`. The back of one is a guess, so it never stands in for the cover.
+  It plays along: a kick knocks lumps off its skin (what's under them stays whole, because on many covers it's a person), a snare
+  wrings it, the bass fills it, and the melody lifts a ring of it off and carries it round, higher for higher notes.
   [`objects.py`](objects.py) has Tripo make them: for every record you add to your Discogs collection, and for any you pick with
   *Make 3D object* in the menu while it plays. `~/.local/bin/fidelity objects setup <your Discogs name>`
   asks for a Tripo API key and a Discogs token, once, and keeps them on the Pi in a file only you can read. It costs Tripo API
