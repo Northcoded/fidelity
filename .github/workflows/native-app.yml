@@ -120,6 +120,11 @@ jobs:
           mkdir native-build && tar -xzf fidelity-native-arm64.tar.gz -C native-build
           (sleep 12; echo quit) | SDL_VIDEODRIVER=kmsdrm SDL_AUDIODRIVER=dummy timeout 60 native-build/fidelity-native | grep -v '"ear"' | cut -c1-250 | tee said
           grep -q '"driver":"KMSDRM"' said && grep -q '"fps":[1-9]' said
+      - name: projectM without a desktop
+        run: |
+          (sleep 4; echo "preset $PWD/native/presets/Sea Glass.milk"; echo "visual milk"; sleep 12; echo quit) |
+            SDL_VIDEODRIVER=kmsdrm SDL_AUDIODRIVER=dummy timeout 60 native-build/fidelity-native | grep -v '"ear"' | cut -c1-250 | tee said
+          grep -q 'drew the first picture' said && tail -3 said | grep -q '"visual":"milk"'
       - name: Break it on purpose
         run: .github/drill.sh
   publish:

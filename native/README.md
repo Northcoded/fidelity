@@ -68,6 +68,8 @@ changes to `src/` have to be built by GitHub.
   hand, from any model, with [`object.py`](object.py).
 - **projectM** plays the four presets here, your own in `~/.local/share/fidelity/state/projectm/`, and a whole collection from
   `~/.local/share/fidelity/state/projectm.zip`. A new one comes on every minute. Ones that don't work are skipped from then on.
+  It starts with one of the four, and has to run for 20 seconds before it gets any of the collection or is picked for a song. If it
+  stops, `fidelity projectm` tells where, and `fidelity projectm test` tries it one step at a time.
 
 ## How it's made
 
