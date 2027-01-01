@@ -5,6 +5,7 @@ import re
 import unicodedata
 
 FIRST, AGAIN, CLOSE, UNDERWAY, RESYNC = 3, 4, 15, 6, 75
+RECORD_GAP = 45  # a pause or turning over a record, not a new listening session
 PATIENCE = (3, 4, 8, 12, 20, 40, 60)
 NEVER = float("inf")
 
@@ -66,6 +67,7 @@ class Follow:
         self.misses = self.failures = self.gaps = self.visit = 0
         self.busy, self.problem, self.was_music = False, "", False
         self.rest = None  # of the song before, if the next one turns out to be the one that was expected
+        self.quiet_at, self.resume = -NEVER, None
 
     def track_of(self, s):
         for t in self.album["tracks"] if self.album else []:
@@ -82,6 +84,33 @@ class Follow:
         at = next(i for i, t in enumerate(self.album["tracks"]) if t is here) + 1
         return self.album["tracks"][at] if at < len(self.album["tracks"]) else None
 
+    def fits_sequence(self, found):
+        """A familiar song alone doesn't prove the album, especially on compilations."""
+        here = self.track_of(found)
+        if not here:
+            return False
+        if not self.heard or same(self.heard[-1], found):
+            return True
+        previous = self.track_of(self.heard[-1])
+        tracks = self.album["tracks"]
+        return previous is not None and tracks.index(here) == tracks.index(previous) + 1
+
+    @property
+    def sequence_matches(self):
+        """How many consecutive confirmed tracks support this album."""
+        if not self.album or not self.heard:
+            return 0
+        count, last = 0, None
+        for song in reversed(self.heard):
+            track = self.track_of(song)
+            if not track:
+                break
+            at = self.album["tracks"].index(track)
+            if last is not None and at != last - 1:
+                break
+            count, last = count + 1, at
+        return count
+
     def ends(self):
         s = self.song
         return s["began"] + s["seconds"] if s and s.get("seconds") and s.get("began") is not None else NEVER
@@ -90,13 +119,16 @@ class Follow:
         if t := self.next_track():
             self.on_soon({"title": t["title"], "artist": t.get("artist") or self.song["artist"], "seconds": t["seconds"]})
 
-    def turn_to(self, track, began):
+    def turn_to(self, track, began, new_record=False):
         self.visit += 1
         self.busy, self.checked, self.candidate = False, None, None
         self.song = {"title": track["title"], "artist": track.get("artist") or self.song["artist"], "seconds": track["seconds"], "began": began, "guess": True}
         self.started, self.misses = began, 0
         self.later(UNDERWAY)
-        self.on_track(self.song)
+        if new_record:
+            self.on_album(self.album, self.song)
+        else:
+            self.on_track(self.song)
         self.soon()
 
     def settle(self, clip, occurrence):
@@ -167,9 +199,9 @@ class Follow:
             return
         old = self.previous
         again = old if old and continuous(old["clip"], clip) and (anchor(clip) is not None or end - old["at"] < 90) else None
-        before, title = self.album and self.album["id"], about and about["title"]
-        if self.track_of(found):
-            return self.agreed(clip, again, before, title)
+        before = self.album and self.album["id"]
+        if self.fits_sequence(found):
+            return self.agreed(clip, again, before, about)
         self.busy = True
 
         def placed(result):
@@ -181,13 +213,13 @@ class Follow:
                 return
             self.busy = False
             self.album, self.others, self.guessed = result["album"], result["others"], not result.get("known")
-            if not result.get("together"):
-                self.heard = []
-            self.agreed(clip, again, before, title)
+            # A missed catalogue intersection is not evidence of a new record.
+            # Keep the confirmed sequence; the catalogue can try its newest suffix.
+            self.agreed(clip, again, before, about)
 
         self.work(lambda: self.album_for(found, self.heard, before if self.guessed else None), placed)
 
-    def agreed(self, clip, again, before, title):
+    def agreed(self, clip, again, before, about):
         found = clip["found"]
         if self.now() - clip["end"] > 45:
             self.candidate = None
@@ -198,7 +230,7 @@ class Follow:
         if before != self.album["id"]:
             self.took = self.now() - self.started
             self.on_album(self.album, self.song)
-        elif title != self.song["title"]:
+        elif not same(about, self.song):
             self.on_track(self.song)
         self.soon()
 
@@ -226,18 +258,39 @@ class Follow:
             began = self.song["began"]  # it only wavers
         at = max(began, now - 4)
         clip = {"found": {**found, "offset": at - began}, "at": at, "end": now, "known": True}
-        before, title = self.album and self.album["id"], self.song and self.song["title"]
+        before, about = self.album and self.album["id"], self.song
+        heard = list(self.heard)
+        cached = self.album if self.track_of(found) else album
+        missing_tracks = not cached.get("tracks")
+        reconsider = missing_tracks or bool(heard and not self.fits_sequence(found))
         again = self.previous if self.previous and continuous(self.previous["clip"], clip) else None
         if not self.track_of(found):
             self.album, self.others, self.guessed = album, [], False
         self.visit += 1  # whatever was asked, the answer is here
         self.busy = False
         self.settle(clip, again)
+        occurrence = self.checked["id"]
+        if reconsider and not again:
+            # The local fingerprint knows the recording, not which release is on
+            # the turntable. Display it immediately and resolve the album in the
+            # background using the same sequence evidence as online recognition.
+            def placed(result):
+                if (not isinstance(result, dict) or not (result.get("together") or missing_tracks) or not self.previous
+                        or self.previous["id"] != occurrence or not same(self.song, found)):
+                    return
+                right = result["album"]
+                if self.album and (right["id"] != self.album["id"] or not self.album.get("tracks")) and any(
+                        plain(t["title"]) == plain(found["title"]) and alike(t.get("artist") or right["artist"], found["artist"])
+                        for t in right["tracks"]):
+                    self.correct(right, result.get("others", []))
+                    self.on_album(self.album, self.song)
+                    self.soon()
+            self.work(lambda: self.album_for(found, heard, before if self.guessed else None), placed)
         self.later(min(20, self.next - now))  # a part of it that isn't known yet: ask, and learn it
         if before != self.album["id"]:
             self.took = now - self.started
             self.on_album(self.album, self.song)
-        elif title != self.song["title"]:
+        elif not same(about, self.song):
             self.on_track(self.song)
         else:
             return
@@ -246,18 +299,30 @@ class Follow:
     def tick(self):
         ear = self.listener
         if ear.music != self.was_music:
+            if not ear.music:
+                upcoming = self.next_track()
+                self.resume = (self.album, self.others, self.song, upcoming, self.guessed) if (
+                    upcoming and self.sequence_matches >= 2 and self.song and not self.song.get("guess")
+                    and abs(self.ends() - self.now()) < CLOSE) else None
             self.ended()
             self.was_music = ear.music
             self.visit += 1
             self.busy, self.guessed, self.problem = False, False, ""
             self.album = self.song = self.candidate = self.checked = self.previous = None
-            self.others, self.heard, self.misses, self.failures = [], [], 0, 0
+            self.others, self.misses, self.failures = [], 0, 0
             if ear.music:
+                if self.now() - self.quiet_at > RECORD_GAP:
+                    self.heard = []
                 # Being sure that it's music took a moment. What was heard meanwhile counts: the first clip can go sooner.
                 ago = min(8, getattr(ear, "ago", 0))
                 self.started = self.now() - ago
                 self.later(max(0, FIRST - ago))
+                if self.resume and self.now() - self.quiet_at <= RECORD_GAP:
+                    self.album, self.others, self.song, upcoming, self.guessed = self.resume
+                    self.turn_to(upcoming, self.started, new_record=True)
+                self.resume = None
             else:
+                self.quiet_at = self.now()
                 self.next = NEVER
         if ear.gaps != self.gaps:
             self.gaps = ear.gaps
