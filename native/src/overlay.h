@@ -207,7 +207,7 @@ class Overlay {
         }
         focusing = all ? 0 : (focusing + 1) % 5;
         glBindFramebuffer(GL_FRAMEBUFFER, to.frame);
-        glViewport(0, 0, W, H);
+        glViewport(0, 0, to.w, to.h);
         glEnable(GL_BLEND);
     }
     static void quad() {
@@ -372,8 +372,14 @@ public:
         return true;
     }
 
+    // What's behind the glass, blurred, if there is any glass. draw() does it too, unless it was done before.
+    void prepare(const Screen& to, bool bare) {
+        if (menuF.v > 0 || codeF.v > 0 || tipF.v > 0 || detailF.v > 0 || menuOn || codeOn || tipOn || !details.empty() || (!bare && (cardOn || cardF.v > 0 || sungF.v > 0 || singing))) focus(to);
+        else focusing = -1;
+    }
+
     // bare: the cover itself is on, so the card is only words and the lyrics keep to the side.
-    void draw(const Screen& to, double now, double dt, bool bare) {
+    void draw(const Screen& to, double now, double dt, bool bare, bool prepared = false) {
         frame++;
         W = to.w, H = to.h, scale = std::min(W / 1920.0, H / 1080.0);
         // Nothing bright may sit still for hours on an OLED.
@@ -384,8 +390,7 @@ public:
         glEnable(GL_BLEND);
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        if (menuF.v > 0 || codeF.v > 0 || tipF.v > 0 || detailF.v > 0 || menuOn || codeOn || tipOn || !details.empty() || (!bare && (cardOn || cardF.v > 0 || sungF.v > 0 || singing))) focus(to);
-        else focusing = -1;
+        if (!prepared) prepare(to, bare);
         if (idleF.to(idleOn, dt, 2, 0.5)) drawIdle(now);
         if (!idle()) {
             drawSung(now, dt, bare);

@@ -19,6 +19,7 @@ public:
 
     void begin(double now) { *this = Claps(), on = true, began = last = now; }
     void stop() { on = false; }
+    double start() const { return began; }
     int count() const { return std::max(0, std::min(ENOUGH, int(late.size()) - 2)); }
     double phase(double now) const { return std::fmod((now - began) / EVERY, 1.0); } // the ring is closed at 0
 

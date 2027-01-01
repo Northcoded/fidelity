@@ -21,11 +21,19 @@ DRAWING = """#!{python}
 import json, os, select, sys, time
 from pathlib import Path
 home = Path(os.environ["HOME"])
+if "--listen-only" in sys.argv:
+    with (home / "audio-started").open("a") as f: f.write(str(os.getpid()) + "\\n")
+    print(json.dumps({"mic": "test microphone"}), flush=True)
+    while True:
+        print(json.dumps({"ear": [1, 0, -20, -60, 3, 0, 95]}), flush=True)
+        if select.select([0], [], [], 0.1)[0]:
+            command = os.read(0, 4096)
+            if not command or b"quit" in command: sys.exit(0)
 with (home / "started").open("a") as f: f.write(json.dumps([os.getpid(), sys.argv[1:], __file__]) + "\\n")
 if (home / "breaks").exists() and any(w in " ".join(sys.argv) for w in (home / "breaks").read_text().split("|")): sys.exit(1)
 print(json.dumps({"ready": True, "chip": "none", "hz": 60, "mic": "none"}), flush=True)
 while True:
-    print(json.dumps({"stat": "", "visual": "build", "fps": 60, "height": 1080, "cost": 1, "cost_p95": 1, "gap_p95": 17, "grains": 1, "screen": "x", "hz": 60, "bpm": 0}), flush=True)
+    print(json.dumps({"stat": "", "visual": "build", "fps": 60, "height": 1080, "cost": 1, "cost_p95": 1, "gap_p95": 17, "grains": 1, "screen": "x", "hz": 60, "bpm": 0, "frame_p95": 17, "frame_p99": 18, "frame_max": 32, "gpu_p95": 4}), flush=True)
     if select.select([0], [], [], 0.5)[0] and not os.read(0, 4096): sys.exit(0)
 """
 
@@ -37,7 +45,7 @@ class RideOrDie(unittest.TestCase):
         base = self.home / ".local/share/fidelity"
         self.state, self.run_, self.releases, self.current = base / "state", self.home / "run", base / "releases", base / "current"
         self.state.mkdir(parents=True)
-        (self.state / "native.json").write_text(json.dumps({"depth": False, "visual": "lavalamp"}))
+        (self.state / "native.json").write_text(json.dumps({"depth": False, "auto": False, "visual": "lavalamp"}))
         for name in ("old", "new"):
             self.release(name)
         self.current.symlink_to("releases/new")
@@ -106,10 +114,15 @@ class RideOrDie(unittest.TestCase):
         self.start()
         first = self.picture(10)  # and that without a server
         self.assertIn("lamp", first[1])
+        audio = self.alive()["audio_pid"]
         os.kill(first[0], signal.SIGKILL)
         second = self.picture(8, 2)
+        self.assertEqual(self.alive()["audio_pid"], audio)
+        self.assertTrue(self.alive()["music"])
         os.kill(second[0], signal.SIGSTOP)
         third = self.picture(22, 3)
+        self.assertEqual(self.alive()["audio_pid"], audio)
+        self.assertTrue(self.alive()["music"])
         self.assertIn("build", third[1])  # twice in a row: something simpler
         app = self.app()
         os.kill(app, signal.SIGKILL)
@@ -135,6 +148,8 @@ class RideOrDie(unittest.TestCase):
         self.start()
         time.sleep(3)
         self.assertEqual(self.started(), [])
+        self.assertTrue((self.home / "audio-started").exists())
+        audio = self.alive()["audio_pid"]
         self.tv(True)
         self.picture(8)
         self.tv(False)
@@ -146,6 +161,19 @@ class RideOrDie(unittest.TestCase):
         self.assertEqual(len(self.started()), 1)
         self.tv(True)
         self.picture(8, 2)
+        self.assertEqual(self.alive()["audio_pid"], audio)
+
+    def test_audio_recovers_without_restarting_renderer(self):
+        self.start()
+        drawing = self.picture(10)
+        audio = self.alive()["audio_pid"]
+        os.kill(audio, signal.SIGKILL)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and (self.alive().get("audio_pid") in (None, audio) or not self.alive().get("music")):
+            time.sleep(.2)
+        self.assertNotIn(self.alive().get("audio_pid"), (None, audio))
+        self.assertTrue(self.alive()["music"])
+        self.assertEqual(self.started(), [drawing])
 
     def test_damaged_files_and_nowhere_to_write(self):
         (self.releases / "new/native/fidelity-native").write_bytes(b"\x7fELF half of it")
@@ -212,7 +240,9 @@ class WithoutADesktop(unittest.TestCase):
                 self.assertNotIn("{", "".join(t for n, t in files.items() if n.endswith((".path", ".service"))))
                 self.assertTrue(pi.OWN_START.is_symlink())
                 sys.argv[2] = "on"
-                pi.desktop()
+                # No real sudo/systemd calls belong in this unit test.
+                with patch.object(pi.subprocess, "run", return_value=Mock(returncode=0)):
+                    pi.desktop()
                 self.assertFalse(pi.OWN_START.is_symlink())
                 self.assertIn((("systemctl", "set-default", "graphical.target"), None), did)
                 if shutil.which("systemd-analyze"):

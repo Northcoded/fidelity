@@ -28,6 +28,16 @@ public:
     Target was;
     Melt() { p = Program(FLAT, RUN); }
     bool on() const { return t < 1; }
+    // Take the already drawn composite, without menu/text, before its canvas is resized.
+    bool remember(const Target& picture) {
+        if (!picture.frame || !picture.w || !picture.h) return false;
+        const int h = std::min(540, picture.h), w = std::max(1, int(double(picture.w) / picture.h * h));
+        was.size(w, h, GL_RGBA8, GL_UNSIGNED_BYTE, false);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, picture.frame);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, was.frame);
+        glBlitFramebuffer(0, 0, picture.w, picture.h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        return true;
+    }
     void begin(bool crumble, bool gentle) { t = 0, crumbles = crumble, lasts = (crumble ? 1.7 : 2.6) * (gentle ? 1.5 : 1); }
     void draw(const Screen& to, double dt) {
         if (!on()) return;

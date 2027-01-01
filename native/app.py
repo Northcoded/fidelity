@@ -17,6 +17,7 @@ import queue
 import random
 import secrets
 import shutil
+import socket
 import signal
 import subprocess
 import sys
@@ -48,11 +49,44 @@ VISUALS = (("living-build", "Your cover", "build"), ("lavalamp", "Lava lamp", "l
 CHOICES = {"Motion": ("Full", "Gentle"), "Now playing": ("Automatic", "Periodic", "Always", "Minimal"), "Idle": ("Clock", "Black", "Visual"), "Videos": ("In the cover", "Behind the cover", "Off")}
 SIDES = "ABCDEFGH"
 KEYS = ("up", "down", "left", "right", "ok", "back", "menu", "info", "lyrics")
+LISTENS = ("mic", "known", "careful", "songs", "learn", "forget", "claps")  # orders for the process that listens
 local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def say(text=""):
     print(text, flush=True)
+
+
+def hdmi_ports():
+    """Read the actual KMS connector, not a desktop environment variable."""
+    ports = []
+    for folder in sorted(DRM.glob("card*-HDMI-A-*")):
+        def read(name):
+            try:
+                return (folder / name).read_bytes()
+            except OSError:
+                return None
+        status, edid, modes, enabled = (read(n) for n in ("status", "edid", "modes", "enabled"))
+        if status is not None:
+            ports.append({"name": folder.name, "status": status.decode(errors="replace").strip(),
+                          "edid": None if edid is None else len(edid), "modes": None if modes is None else modes.decode(errors="replace").splitlines(),
+                          "enabled": None if enabled is None else enabled.decode(errors="replace").strip()})
+    return ports
+
+
+def hdmi_ready(ports):
+    # A forced KMS mode can legitimately have modes but no EDID.
+    return not ports or any(p["status"] == "connected" and p["modes"] != [] for p in ports)
+
+
+def drawing_env(env, ports):
+    env = dict(env)
+    if env.get("SDL_VIDEODRIVER") == "kmsdrm" and "SDL_KMSDRM_DEVICE_INDEX" not in env:
+        connected = [p for p in ports if p["status"] == "connected"]
+        if connected:
+            port = max(connected, key=lambda p: bool(p["modes"]))
+            env["SDL_KMSDRM_DEVICE_INDEX"] = port["name"].split("-", 1)[0][4:]
+    return env
 
 
 def dark():
@@ -168,6 +202,7 @@ class Settings:
 
 class Ear:
     music, gaps, db, floor = False, 0, -100.0, -55.0
+    bpm = 0
     ago, perhaps = 0, False  # how long there has been a sound, and whether it might be music (while it isn't sure)
 
 
@@ -244,12 +279,45 @@ class Plays:
                        "album": (album or {}).get("album") or "", "album_id": str((album or {}).get("id") or "")})
 
 
+class Writer:
+    """A hung graphics process must never block the audio/control loop on its stdin."""
+    def __init__(self, process):
+        self.process, self.queue = process, queue.Queue(maxsize=256)
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def send(self, text):
+        try:
+            self.queue.put_nowait(text)
+        except queue.Full:
+            # Continuing with an arbitrarily truncated state is worse than restarting.
+            if self.process.poll() is None:
+                self.process.kill()
+
+    def run(self):
+        try:
+            while (text := self.queue.get()) is not None:
+                self.process.stdin.write(text + "\n")
+                self.process.stdin.flush()
+        except (OSError, ValueError):
+            pass
+
+    def close(self):
+        try:
+            self.queue.put_nowait(None)
+        except queue.Full:
+            pass  # killing the child unblocks its writer
+
+
 class App:
     def __init__(self, program, env):
         self.program, self.env = program, env
         self.settings, self.ear, self.inbox, self.quit, self.gave_up = Settings(STATE / "native.json"), Ear(), queue.Queue(), False, False
         self.process, self.crashes, self.sent = None, [], {}
-        self.waiting, self.clip_wanted = {}, threading.Lock()
+        self.writer = self.audio = self.audio_writer = self.audio_rx = self.audio_tx = None
+        self.audio_at = self.audio_retry = self.render_retry = 0
+        self.hdmi_wait, self.hdmi_at, self.ports = None, 0, []
+        self.screen_lost = False
+        self.waiting, self.clip_wanted, self.clip_answer = {}, threading.Lock(), threading.Lock()
         self.look, self.stat, self.mic = {"accent": "rgb(227 160 75)", "card": "rgb(43 38 32)"}, {}, ""
         self.allowed, self.naming_problem = False, ""
         self.follow = self.record = None
@@ -261,6 +329,7 @@ class App:
         self.code_until, self.choosing, self.albums = 0, False, None
         self.told, self.told_at, self.beat_at = "", 0, 0
         self.stage_busy = False
+        self.profiles = []
         self.speeds, self.speed_at, self.stat_at = {}, time.monotonic(), time.monotonic()
         self.changed, self.checked = False, time.monotonic()
         self.blind = self.side_told = False
@@ -282,7 +351,10 @@ class App:
     def order(self, *parts):
         """Tell it something, but not twice."""
         text = "\t".join(str(p).replace("\t", " ").replace("\n", " ") for p in parts) if len(parts) > 1 else parts[0]
-        self.write(text)
+        if text.split(maxsplit=1)[0] in LISTENS and self.audio_writer:
+            self.audio_writer.send(text)
+        else:
+            self.write(text)
 
     def show(self, what, *parts):
         if self.sent.get(what) != parts:
@@ -290,11 +362,54 @@ class App:
             self.order(what, *parts)
 
     def write(self, text):
+        if self.writer:
+            self.writer.send(text)
+
+    def room(self):
+        return self.settings.get("room", load(STATE / "heartbeat.json", {}).get("room"))
+
+    def start_audio(self):
+        if self.audio_tx is None:
+            self.audio_rx, self.audio_tx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+            self.audio_rx.setblocking(False)
+            self.audio_tx.setblocking(False)
+        fd = self.audio_tx.fileno()
+        command = [str(self.program), "--owned", "--listen-only", "--audio-fd", str(fd)]
+        if isinstance(room := self.room(), (int, float)):
+            command += ["--room", str(room)]
         try:
-            self.process.stdin.write(text + "\n")
-            self.process.stdin.flush()
-        except (OSError, ValueError):
-            pass  # it's gone; listen() will say so
+            self.audio = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=self.env, pass_fds=(fd,))
+        except OSError as error:
+            say(f"Microphone process: {error}")
+            self.audio_retry = time.monotonic() + 5
+            return
+        self.audio_writer = Writer(self.audio)
+        self.audio_at = time.monotonic()
+        threading.Thread(target=self.hear, args=(self.audio, True), daemon=True).start()
+        self.order(f"careful {int(self.settings.get('careful', True))}")
+        self.stop_clapping()
+        self.open_known()
+
+    def mind_audio(self, now):
+        if not self.audio_tx:  # not running yet (also permits the small menu-only tests)
+            return
+        if self.audio and now - self.audio_at > 12 and self.audio.poll() is None:
+            say("Microphone process stopped responding. Reconnecting.")
+            self.audio.kill()
+            self.audio_at = now
+        if self.audio is None and now >= self.audio_retry:
+            self.start_audio()
+
+    def audio_ended(self, process):
+        if process is not self.audio:
+            return
+        self.audio_writer.close()
+        self.audio = self.audio_writer = None
+        self.audio_retry = time.monotonic() + 2
+        self.ear.music, self.ear.perhaps, self.ear.ago, self.ear.bpm = False, False, 0, 0
+        self.ear.db = -100
+        self.mic = "no microphone (reconnecting)"
+        say("Microphone process stopped. Starting it again.")
 
     def start(self):
         self.sent, self.sung = {}, (False, 0, 0)
@@ -310,45 +425,64 @@ class App:
                 command += ["--depth", str(deep)]
             if (thing := object_of(self.record)) and not self.safe:
                 command += ["--object", str(thing)]
-        room = self.settings.get("room", load(STATE / "heartbeat.json", {}).get("room"))
+        room = self.room()
         if isinstance(room, (int, float)):
             command += ["--room", str(room)]
-        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=self.env)
+        fd = self.audio_rx.fileno()
+        command += ["--audio-fd", str(fd)]
+        # Drop the previous renderer's backlog; the audio worker continues to record.
+        for _ in range(128):
+            try:
+                self.audio_rx.recv(8192)
+            except BlockingIOError:
+                break
+        try:
+            self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                            env=drawing_env(self.env, hdmi_ports()), pass_fds=(fd,))
+        except OSError as error:
+            say(f"Drawing program: {error}")
+            self.render_retry = time.monotonic() + 5
+            return
+        self.writer = Writer(self.process)
         threading.Thread(target=self.hear, args=(self.process,), daemon=True).start()
+        self.screen_lost = False
         self.order(f"gentle {int(self.choice('Motion') == 'Gentle')}")
         self.order(f"chill {int(bool(self.settings.get('chill')))}")
-        self.order(f"careful {int(self.settings.get('careful', True))}")
         self.order(f"delay {self.settings.get('delay', 0)}")
-        self.clapping = False
-        self.open_known()
         self.playing = self.preset = None
         if milk:
             self.change_preset()
         self.wearing = cover
         self.look_deeper()
 
-    def hear(self, process):
+    def hear(self, process, audio=False):
         for line in process.stdout:
             try:
                 said = json.loads(line)
             except ValueError:
                 continue
-            if "clip" in said:  # goes to the thread that asked, not through the queue
-                self.waiting["clip"] = said
-                self.waiting["event"].set()
-            else:
-                self.inbox.put(("native", said))
+            if audio and "clip" in said:
+                with self.clip_answer:
+                    if process is self.audio and said.get("request") == self.waiting.get("request"):
+                        self.waiting["clip"] = said
+                        self.waiting["event"].set()
+            elif "clip" not in said:
+                self.inbox.put(("audio" if audio else "render", process, said))
         process.wait()
-        self.inbox.put(("ended", process))
+        self.inbox.put(("audio-ended" if audio else "ended", process))
 
     def ended(self, process):
         if process is not self.process or self.quit:
             return
         now = time.monotonic()
-        if self.blind:  # the screen isn't there yet, or something else still has it: not the fault of what it draws
+        self.writer.close()
+        self.process = self.writer = None
+        self.stat = {}
+        if self.blind or self.screen_lost or (RELEASE and dark()):
+            # No display is not a bad preset. Retry without blocking recognition.
             self.blind = False
-            time.sleep(2)
-            return self.start()
+            self.render_retry = now + 2
+            return
         if self.preset and now - self.preset_at < 20:  # it was probably this preset
             self.settings.set("bad presets", [*self.settings.get("bad presets", []), self.preset][-200:])
         self.crashes = [t for t in self.crashes if now - t < 600] + [now]
@@ -360,8 +494,7 @@ class App:
             self.quit = self.gave_up = True
         else:
             say("The drawing program stopped. Starting it again.")
-            time.sleep(1)
-            self.start()
+            self.render_retry = now + 1
 
     # ---------- jobs that take a while, off this thread
 
@@ -376,12 +509,21 @@ class App:
 
     def identify(self, seconds):
         with self.clip_wanted:
-            event = self.waiting["event"] = threading.Event()
-            self.order(f"clip {seconds:.2f}")
+            writer = self.audio_writer
+            if not self.allowed or not writer:
+                raise OSError("Microphone or recognition unavailable")
+            with self.clip_answer:
+                event = threading.Event()
+                token = secrets.token_hex(8)
+                self.waiting = {"event": event, "request": token}
+            writer.send(f"clip {seconds:.2f} {token}")
             if not event.wait(5):
+                with self.clip_answer:
+                    self.waiting = {}
                 raise OSError("Not enough fresh microphone audio")
-            clip = self.waiting.pop("clip")
-        if clip["seconds"] < 2.8:
+            with self.clip_answer:
+                clip, self.waiting = self.waiting["clip"], {}
+        if not self.allowed or clip["seconds"] < 2.8:
             raise OSError("Not enough fresh microphone audio")
         answer = ask("/api/identify", base64.b64decode(clip["clip"]), 72)
         return {**answer, "at": clip["from"], "duration": clip["seconds"]}
@@ -395,9 +537,11 @@ class App:
         if now - self.wondered < 600 or ear.music or not ear.perhaps or not self.allowed:
             return
         self.wondered = now
+        onset = now - ear.ago
 
         def then(answer):
-            if not isinstance(answer, Exception) and answer.get("song") and self.ear.ago and not self.ear.music:
+            if (self.allowed and not isinstance(answer, Exception) and answer.get("song") and self.ear.ago
+                    and not self.ear.music and abs(time.monotonic() - self.ear.ago - onset) < 2):
                 self.order("known")
         self.work(lambda: self.identify(7), then)
 
@@ -411,7 +555,7 @@ class App:
 
         def later():  # the album is only there once the song is settled
             if self.settings.get("remember", True) and f is self.follow and f.album and f.track_of(found):
-                for gone in self.known.learn(found, f.album, self.stat.get("bpm")):
+                for gone in self.known.learn(found, f.album, self.ear.bpm):
                     self.order("forget", gone)
                 self.order("learn", self.known.name(found), f"{began:.3f}", f"{since:.3f}", f"{until:.3f}")
         if f and f.album and f.track_of(found):
@@ -428,7 +572,7 @@ class App:
     def suit(self):
         """Picks a visual that goes with this song. The first of a record is its cover, and so is one with an object or a video."""
         f = self.follow
-        if not self.settings.get("auto", True) or self.mine or self.menu or not f or not f.song or self.suited == f.song["title"]:
+        if not self.settings.get("auto", True) or self.safe or self.mine or self.menu or not f or not f.song or self.suited == f.song["title"]:
             return
         first, self.suited = self.suited is None, f.song["title"]
         which = "build" if first or self.video or object_of(self.record) else suits(f.song, (f.album or {}).get("genre"), self.known.bpm(f.song), self.shown, ("milk",) if self.no_milk else ())
@@ -566,10 +710,16 @@ class App:
         self.clapping = True
         self.order("claps 1")
 
+    def stop_clapping(self):
+        if self.clapping:
+            self.clapping = False
+            self.order("ring ")
+
     def clapped(self, said):
         if not self.clapping:
             return
-        self.clapping, self.awake = False, time.monotonic() + 15
+        self.stop_clapping()
+        self.awake = time.monotonic() + 15
         if not said["claps"]:
             return self.tip("Couldn’t hear a steady clap. Try it closer to the microphone.", 7)
         self.move_delay(to=round(said["delay"]))
@@ -917,7 +1067,7 @@ class App:
         if idle:
             return  # the first press only wakes it
         if self.clapping:
-            self.clapping = False
+            self.stop_clapping()
             return self.order("claps 0")
         if self.code_until:
             return self.hide_code()
@@ -1006,7 +1156,7 @@ class App:
         if self.settings.get("details", False):
             s, f = self.stat, self.follow
             self.show("details", "\x1f".join(filter(None, [
-                "Quiet" if not self.ear.music else f"{s.get('bpm'):.0f} BPM" if s.get("bpm") else "Music", self.mic[:44], f"Sound {self.ear.db:.0f} dB, room {self.ear.floor:.0f} dB",
+                "Quiet" if not self.ear.music else f"{self.ear.bpm:.0f} BPM" if self.ear.bpm else "Music", self.mic[:44], f"Sound {self.ear.db:.0f} dB, room {self.ear.floor:.0f} dB",
                 f"{s.get('fps', 0):.0f} fps, {s.get('height', 0)}p, {s.get('cost_p95', 0):.1f} ms", (f.state if f else self.naming_problem or "Not naming records")[:60],
                 f"{len(self.known.songs)} songs known", f"Named in {f.took:.0f} s" if f and f.album and f.took else "", "Native"])))  # fmt: skip
         else:
@@ -1039,18 +1189,28 @@ class App:
         if now - self.beat_at > 10 and self.stat and (now - self.stat_at < 40 or not RELEASE):  # no pictures, no sign of life
             self.beat_at, s, f = now, self.stat, self.follow
             beat = {"version": RELEASE or "native", "ok": True, "kiosk": bool(RELEASE), "frame_age": round((now - self.stat_at) * 1000), "fps": 0 if self.idle() else round(s.get("fps", 0)), "target_fps": 60, "scene": "native-" + self.visual[2], "height": s.get("height"), "idle": self.idle(),
-                    "music": self.ear.music, "bpm": s.get("bpm"), "sound": round(self.ear.db), "room": round(self.ear.floor), "mic": self.mic, "render_sample": not self.idle(), "names": f.state if f else "not naming records"}  # fmt: skip
+                    "music": self.ear.music, "bpm": self.ear.bpm, "sound": round(self.ear.db), "room": round(self.ear.floor), "mic": self.mic, "render_sample": not self.idle(), "names": f.state if f else "not naming records"}  # fmt: skip
             self.work(lambda: ask("/api/heartbeat", beat, 5))
+
+    def profile(self):
+        names = ("frame_p95", "frame_p99", "frame_max", "cpu_p95", "swap_p95", "command_max", "gpu_p95", "gpu_samples", "missed", "stalls", "preset_ms", "transition_ms", "transitions", "stall_events")
+        return {k: self.stat[k] for k in names if k in self.stat}
 
     def keep_speed(self):
         """The last few minutes of each visual, in a small file: only how fast it draws, nothing about the music."""
         s, now = self.stat, time.monotonic()
         if not self.idle() and s.get("cost"):
             self.speeds[s["visual"]] = [*self.speeds.get(s["visual"], []), [s[k] for k in ("fps", "gap_p95", "cost_p95", "height", "grains")]][-300:]
-        if now - self.speed_at > 30 and self.speeds:
+        if not self.idle() and self.profile():
+            self.profiles = [*self.profiles, {"time": time.time(), "visual": s.get("visual"), "preset": getattr(self, "preset_name", self.preset) if s.get("visual") == "milk" else None, "menu": self.menu,
+                                             "height": s.get("height"), **self.profile()}][-600:]
+        if now - self.speed_at > 30 and (self.speeds or self.profiles):
             self.speed_at = now
             try:
-                (STATE / "native-speed.json").write_text(json.dumps({"version": version(), "screen": f"{s.get('screen')} at {s.get('hz')} Hz", "visuals": self.speeds}))
+                file = STATE / "native-speed.json"
+                fresh = file.with_suffix(".new")
+                fresh.write_text(json.dumps({"version": version(), "screen": f"{s.get('screen')} at {s.get('hz')} Hz", "visuals": self.speeds, "frames": self.profiles}))
+                fresh.replace(file)
             except OSError:
                 pass
 
@@ -1080,6 +1240,20 @@ class App:
                 rest[0](rest[1])
         elif kind == "ended":
             self.ended(rest[0])
+        elif kind == "audio-ended":
+            self.audio_ended(rest[0])
+        elif kind == "audio":
+            if rest[0] is self.audio:
+                self.audio_at = time.monotonic()
+                if "problem" in rest[1]:
+                    say("Audio: " + rest[1]["problem"])
+                else:
+                    self.handle("native", rest[1])
+        elif kind == "render":
+            if rest[0] is self.process:
+                # A renderer must not replace the independent ear or microphone state.
+                if "ear" not in rest[1] and not ("mic" in rest[1] and len(rest[1]) == 1):
+                    self.handle("native", rest[1])
         elif kind == "key" and rest[0] in KEYS:
             self.press(rest[0])
         elif kind == "phone":
@@ -1097,7 +1271,7 @@ class App:
             said = rest[0]
             if "ear" in said:
                 music, self.ear.gaps, self.ear.db, self.ear.floor, *more = said["ear"]
-                self.ear.ago, self.ear.perhaps = (*more, 0, 0)[:2]
+                self.ear.ago, self.ear.perhaps, self.ear.bpm = (*more, 0, 0, 0)[:3]
                 self.ear.music = bool(music)
             elif "stat" in said:
                 self.stat, self.stat_at = said, time.monotonic()
@@ -1106,6 +1280,9 @@ class App:
                 self.press(said["key"])
             elif "knows" in said:
                 self.knows = (said["knows"], said.get("places") or [said["began"]], time.monotonic())
+            elif "ring" in said:
+                if self.clapping:
+                    self.order(f"ring {said['ring']:.3f} {said['count']} {said['of']}")
             elif "claps" in said:
                 self.clapped(said)
             elif "accent" in said:
@@ -1118,8 +1295,7 @@ class App:
                 if not self.mic.startswith("no microphone"):
                     self.tip(f"Microphone: {self.mic}", 4)
             elif "ready" in said:
-                self.mic = said["mic"]
-                say(f"On the TV: {said['chip']}, {said['hz']} Hz. Microphone: {said['mic']}.")
+                say(f"On the TV: {said['chip']}, {said['hz']} Hz.")
                 if self.mic.startswith("no microphone"):
                     self.tip("No microphone found. Plug it in, then choose Reconnect microphone in the menu.", 60)
             elif "problem" in said:
@@ -1133,7 +1309,7 @@ class App:
             if ear.music:
                 self.record, self.song_at = None, now
                 self.mine, self.suited, self.shown = False, None, []
-                if self.settings.get("auto", True):
+                if self.settings.get("auto", True) and not self.safe:
                     self.put(VISUALS[0])  # a record begins with its cover
                 self.order(f"gather {int(bool(self.allowed) and (not self.naming_problem or bool(self.known.songs)))}")
                 if self.side_told:
@@ -1152,13 +1328,18 @@ class App:
                 if self.asking:
                     self.asking = False
                     self.tip("", 0)
-        self.ask_if_music()
-        if self.follow:
+        # It goes on listening when the TV is off, so that it's ready at once. But nobody sees a name then, so nobody is asked for
+        # one, unless you want your plays counted.
+        seen = not self.dark_since or now - self.dark_since < 10 or self.settings.get("history", False)
+        if seen:
+            self.ask_if_music()
+        if self.follow and seen:
             self.follow.tick()
             self.recall()
             if self.settings.get("history", False):
                 self.plays.tick(now, self.follow.verified, self.follow.album, ear.music and ear.db >= ear.floor + 6)
 
+        self.mind_audio(now)
         self.mind_the_picture(now)
         if RELEASE and now - self.checked > 5:
             self.checked, new = now, installed()
@@ -1171,7 +1352,7 @@ class App:
             self.maker_at = now + 6 * 3600
             if objects.KEYS.exists():
                 self.make_objects()
-        if self.visual[2] == "milk" and self.ear.music and now - self.preset_at > 60 and not self.menu:
+        if self.process and self.visual[2] == "milk" and self.ear.music and now - self.preset_at > 60 and not self.menu:
             self.change_preset()
 
     def mind_the_picture(self, now):
@@ -1181,31 +1362,53 @@ class App:
             self.safe, self.crashes = 0, []
             self.sent.pop("visual", None)
             self.put(self.visual)
-        if RELEASE and dark():
+        if RELEASE and now - self.hdmi_at >= 1:
+            self.hdmi_at, self.ports = now, hdmi_ports()
+        ports = self.ports
+        disconnected = bool(ports) and not any(p["status"] == "connected" for p in ports)
+        if disconnected:
             self.dark_since = self.dark_since or now
-            if now - self.dark_since > 10:  # not when it only changes inputs
-                say("The TV went off.")
-                self.quit = self.changed = True  # pi/fidelity.py waits for it, and starts afresh
-            return
-        self.dark_since = None
+            self.hdmi_wait = None
+            if now - self.dark_since > 10 and self.process and self.process.poll() is None:
+                say("The TV went off. The microphone stays on.")
+                self.screen_lost = True
+                self.process.kill()
+        else:
+            self.dark_since = None
+            if not self.quit and self.audio_rx and not self.process and now >= self.render_retry:
+                if not hdmi_ready(ports):
+                    if self.hdmi_wait is None:
+                        self.hdmi_wait = now
+                        say("Waiting for the HDMI display modes.")
+                    # Some forced modes have incomplete HDMI metadata. Try anyway after a bounded grace period.
+                    ready = now - self.hdmi_wait >= 15
+                else:
+                    self.hdmi_wait = None
+                    ready = True
+                if ready:
+                    self.start()
         frozen = now - self.stat_at
-        if frozen > (45 if now - self.born < 60 and not self.stat else 10) and self.process.poll() is None:  # the first picture takes a while
+        if not disconnected and self.process and frozen > (45 if now - self.born < 60 and not self.stat else 10) and self.process.poll() is None:  # the first picture takes a while
             say(f"No new picture for {frozen:.0f} seconds. Starting the drawing again.")
+            self.stat = {}
             self.stat_at = now
             self.process.kill()  # hear() notices, and ended() does the rest
-        if RELEASE and now - self.alive_at > 1 and self.stat:
+        if RELEASE and now - self.alive_at > 1:
             self.alive_at = now
             try:
                 RUN.mkdir(parents=True, exist_ok=True)
                 fresh = RUN / "alive.new"
-                fresh.write_text(json.dumps({"time": time.time(), "version": RELEASE, "frame_age": round(frozen * 1000), "fps": round(self.stat.get("fps", 0)), "scene": "native-" + self.visual[2],
-                                             "height": self.stat.get("height"), "safe": self.safe, "idle": self.idle(), "music": self.ear.music, "mic": self.mic, "sound": round(self.ear.db), "room": round(self.ear.floor)}))
+                fresh.write_text(json.dumps({"time": time.time(), "version": RELEASE, "frame_age": round(frozen * 1000) if self.stat else 999999, "fps": round(self.stat.get("fps", 0)), "scene": "native-" + self.visual[2],
+                                             "height": self.stat.get("height"), "safe": self.safe, "idle": self.idle(), "music": self.ear.music, "mic": self.mic, "sound": round(self.ear.db), "room": round(self.ear.floor),
+                                             "bpm": self.ear.bpm, "audio_pid": self.audio.pid if self.audio else None, "audio_age": round((now - self.audio_at) * 1000),
+                                             "waiting_display": disconnected or not self.stat, "hdmi": ports, "profile": self.profile()}))
                 fresh.replace(RUN / "alive.json")
             except OSError as problem:
                 say(f"Couldn't say that it's alive: {problem}")
 
     def run(self):
-        self.start()
+        self.start_audio()
+        self.mind_the_picture(time.monotonic())
         threading.Thread(target=self.events, daemon=True).start()
         published = 0
         while not self.quit:
@@ -1223,16 +1426,22 @@ class App:
 
     def close(self):
         self.quit = True
-        if not self.process:
-            return
-        self.write("quit")
-        for end in (lambda: None, self.process.terminate, self.process.kill):
-            end()
-            try:
-                self.process.wait(4)
-                break
-            except subprocess.TimeoutExpired:
+        for process, writer in ((self.process, self.writer), (self.audio, self.audio_writer)):
+            if not process:
                 continue
+            writer.send("quit")
+            writer.close()
+            for end in (lambda: None, process.terminate, process.kill):
+                if process.poll() is None:
+                    end()
+                try:
+                    process.wait(4)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        for link in (self.audio_rx, self.audio_tx):
+            if link:
+                link.close()
 
 
 def version():
@@ -1253,6 +1462,15 @@ def speed():
         low, high = fps[len(fps) // 10], costs[len(costs) * 9 // 10]
         drawn = f"{rows[-1][3]}p" + (f", {rows[-1][4]:,} grains" if name == "build" else "")
         say(f"{next((v[1] for v in VISUALS if v[2] == name), name):12}{fps[len(fps) // 2]:>5.0f} fps{low:>9.0f} fps{gaps[len(gaps) // 2]:>6.0f} ms{high:>6.1f} ms   {drawn}")
+    if frames := kept.get("frames"):
+        worst = sorted(frames, key=lambda row: row.get("frame_max", 0), reverse=True)[:5]
+        say("Worst frame windows (ms):")
+        for row in worst:
+            gpu = row.get("gpu_p95")
+            say(f"  {row['visual']} {row.get('preset') or ''} {'menu' if row.get('menu') else ''}: max {row.get('frame_max')} · p99 {row.get('frame_p99')} · GPU p95 {gpu if gpu is not None else 'unavailable'} · swap p95 {row.get('swap_p95')} · command max {row.get('command_max')} · preset {row.get('preset_ms')} · transition {row.get('transition_ms')}")
+            if events := row.get("stall_events"):
+                event = events[0]
+                say(f"    largest stall: {event['frame']:.1f} ms (command {event['command']:.1f}, draw submit {event['draw']:.1f}, swap {event['swap']:.1f})")
     for what, command in (("Temperature", "measure_temp"), ("Throttled", "get_throttled")):
         try:
             say(f"{what}: " + subprocess.run(["vcgencmd", command], text=True, capture_output=True, timeout=4).stdout.strip().split("=")[-1])

@@ -40,6 +40,24 @@ class Monitor(unittest.TestCase):
             pi.monitor()
             pi.systemctl.assert_called_with("is-active", "--quiet", "fidelity-tv.service")
 
+    def test_native_owns_hotplug_recovery_without_restarting_audio(self):
+        pi.save("tv.json", {"with": "native", "version": "release"})
+        pi.save("kiosk-start.json", {"time": self.now - 100})
+        pi.save("alive.json", {"time": self.now, "waiting_display": True, "frame_age": 999999})
+        pi.displays.return_value = []
+        pi.monitor()
+        pi.displays.return_value = ["HDMI-A-1"]
+        pi.monitor()
+        self.assertFalse(any(c.args[0] == "try-restart" for c in pi.systemctl.call_args_list))
+        with patch.object(time, "time", return_value=self.now + 15):
+            pi.save("alive.json", {"time": self.now + 15, "waiting_display": True, "frame_age": 999999})
+            pi.monitor()
+        self.assertFalse(any(c.args[0] == "try-restart" for c in pi.systemctl.call_args_list))
+        with patch.object(time, "time", return_value=self.now + 50):
+            pi.save("alive.json", {"time": self.now + 50, "waiting_display": True, "frame_age": 999999})
+            pi.monitor()
+        pi.systemctl.assert_called_with("try-restart", "fidelity-tv.service")
+
     def test_failed_service_is_recovered_but_intentional_stop_is_not(self):
         def status(*args):
             return Mock(returncode=1 if args[0] == "is-active" else 0, stdout="WAYLAND_DISPLAY=wayland-0")
