@@ -40,6 +40,11 @@ changes to `src/` have to be built by GitHub.
   asked about what it doesn't know yet. What it keeps are numbers, pairs of notes and the time between them, and no sound: about
   130 KB a song, in `state/known`, and at most 120 MB. *Know my records* under Settings turns it off.
   ([`src/recall.h`](src/recall.h), [`known.py`](known.py))
+- **One now-playing state.** The listener keeps the track, album, position, side and lyrics; changing visuals or restarting the drawing
+  process does not change that listening session. The phone and `fidelity status` report the same track and the likely next track.
+  Several confirmed songs in track-list order are stronger evidence of a compilation than any one track. Recent matches survive a
+  short quiet gap, and a corroborated album can predict its next track after a gap while the microphone verifies it. A longer gap starts
+  a new sequence. Different vinyl editions may still have different track lists.
 - **Pick for me.** A record begins with its cover, and after that every song gets a visual that suits it, by its kind of music and
   how fast it is. One you choose yourself stays until the record is over. ([`suits.py`](suits.py))
 - **TV timing.** A TV is late, and nobody knows how much. *Set timing by clapping* shows a ring that closes; you clap along, and the
