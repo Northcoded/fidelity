@@ -483,6 +483,59 @@ class Buttons(unittest.TestCase):
         self.assertNotIn("liquid", seen)
         self.assertNotIn("milk", [native.suits({"title": str(i), "artist": "Us"}, "Dance", 128, (), ("milk",)) for i in range(40)])
 
+    def test_the_tv_comes_on_with_the_needle(self):
+        told, clock, app = [], [1000.0], self.app
+        app.tell_tv = lambda what: told.append(what) if what != "status" else None
+        app.quiet_since = app.awake = 1000.0
+
+        def go(seconds, music):
+            if app.ear.music and not music:
+                app.quiet_since = clock[0]
+            app.ear.music = music
+            for _ in range(int(seconds)):
+                clock[0] += 1
+                app.mind_the_tv(clock[0])
+        with patch.object(native, "RELEASE", "x"), patch.object(time, "monotonic", lambda: clock[0]):
+            app.tv = {"power": "off"}
+            go(8, True)
+            go(5, False)
+            self.assertEqual(told, [])  # a bell, or a moment of somebody's phone
+            go(300, True)
+            self.assertEqual(told, ["on"])  # once
+            app.tv = {"power": "on", "woke": True}
+            go(600, False)
+            self.assertEqual(told, ["on"])
+            go(400, False)
+            self.assertEqual(told, ["on", "off"])
+            go(5000, False)
+            self.assertEqual(told, ["on", "off"])
+            # A known record: right away. And somebody who switches it off during the record means it.
+            app.tv, app.knows = {"power": "off"}, ("a", [1], clock[0] + 1)
+            go(1, True)
+            self.assertEqual(told[2:], ["on"])
+            app.tv_left = clock[0]
+            go(60, False)
+            go(900, True)
+            self.assertEqual(told[2:], ["on"])
+            go(1900, False)
+            go(20, True)
+            self.assertEqual(told[2:], ["on", "on"])
+            # Switched on by hand: then it's switched off by hand.
+            app.tv = {"power": "on", "woke": False}
+            go(9000, False)
+            self.assertEqual(told[2:], ["on", "on"])
+
+    def test_who_switched_the_tv_off(self):
+        app = self.app
+        app.work = lambda job, then: then(self.says)
+        app.ear.music, app.tv = True, {"power": "on"}
+        self.says = {"power": "off", "answer": "off"}  # it was us
+        app.tell_tv("status")
+        self.assertIsNone(app.tv_left)
+        app.tv, self.says = {"power": "on"}, {"power": "off", "answer": "woke"}
+        app.tell_tv("status")
+        self.assertIsNotNone(app.tv_left)
+
     def test_projectm_has_to_work_once(self):
         app, done = self.app, []
         app.work = lambda job, then: then(job())

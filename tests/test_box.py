@@ -231,6 +231,75 @@ class Remote(unittest.TestCase):
         self.talk.hear(bytes([0x0F, 0x99]))  # to everyone: no complaint
         self.assertEqual(self.sent, [bytes([0x40, 0x90, 0]), bytes([0x40, 0x00, 0x99, 0])])
 
+    def tv(self, power=None, heard=True):
+        """A conversation with a clock, and what was said as (to whom, what)."""
+        self.clock, self.status = [1000.0], {} if power is None else {"power": power}
+        talk = remote.Conversation(4, b"\x10\x00", lambda m: self.sent.append(m) or heard, self.keys.append, self.status, lambda: self.clock[0])
+        return talk, lambda: [(m[0] & 15, m[1]) for m in self.sent]
+
+    def test_it_wakes_a_tv_that_is_off(self):
+        talk, said = self.tv()
+        talk.on()
+        self.assertEqual(said(), [(0, 0x8F)])  # first it asks
+        talk.hear(bytes([0x04, 0x90, 1]))
+        self.assertEqual(said()[1:3], [(0, 0x04), (15, 0x82)])
+        self.assertTrue(self.status["woke"])
+        talk.hear(bytes([0x04, 0x90, 1]))  # it isn't there yet
+        self.clock[0] += 3
+        talk.tick()
+        talk.hear(bytes([0x04, 0x90, 0]))
+        self.assertEqual((self.status["answer"], self.status["power"], self.status["woke"]), ("woke", "on", True))
+        self.sent.clear()
+        talk.off()
+        self.assertEqual(said(), [(0, 0x36)])
+        self.assertFalse(self.status["woke"])
+
+    def test_switched_on_by_hand(self):
+        talk, said = self.tv("off")
+        self.status["answer"] = "off"
+        talk.hear(bytes([0x04, 0x90, 0]))
+        self.assertEqual((self.status["power"], self.status["woke"], self.status["answer"]), ("on", False, None))
+
+    def test_it_never_takes_over(self):
+        talk, said = self.tv()
+        talk.hear(bytes([0x0F, 0x82, 0x20, 0x00]))  # something else is on
+        talk.on()
+        talk.hear(bytes([0x04, 0x90, 0]))
+        self.assertEqual(said(), [(0, 0x8F)])
+        self.assertEqual(self.status["answer"], "busy with something else")
+        talk.on()  # and one that doesn't say whether it's on is left alone, too
+        self.clock[0] += 4
+        talk.tick()
+        self.assertNotIn((0, 0x04), said())
+        talk.off()
+        self.assertNotIn((0, 0x36), said())
+
+    def test_it_only_switches_off_what_it_switched_on(self):
+        for spoil in (bytes([0x0F, 0x82, 0x20, 0x00]), bytes([0x0F, 0x86, 0x20, 0x00]), bytes([0x0F, 0x36])):  # another input, or someone switched it off
+            self.sent.clear()
+            talk, said = self.tv("off")
+            talk.on()
+            self.clock[0] += 4
+            talk.tick()  # fast asleep: no answer, but it said before that it was off
+            self.assertIn((0, 0x04), said())
+            self.clock[0] += 12
+            talk.hear(bytes([0x04, 0x90, 0]))
+            talk.hear(spoil)
+            self.sent.clear()
+            talk.off()
+            self.assertEqual(said(), [])
+
+    def test_a_tv_that_doesnt_wake(self):
+        talk, said = self.tv("off")
+        talk.on()
+        talk.hear(bytes([0x04, 0x90, 1]))
+        for _ in range(30):
+            self.clock[0] += 1
+            talk.tick()
+            talk.hear(bytes([0x04, 0x90, 1]))
+        self.assertEqual((self.status["answer"], self.status["woke"]), ("didn't wake", False))
+        self.assertEqual(said().count((0, 0x04)), 4)  # and then it stops trying
+
     def test_the_shapes_the_kernel_expects(self):
         self.assertEqual((len(remote.log_addrs(1)), len(remote.pack(b"abc"))), (0x5C, 0x38))
         self.assertEqual(remote.unpack(remote.pack(b"\x4f\x82\x10\x00")), b"\x4f\x82\x10\x00")

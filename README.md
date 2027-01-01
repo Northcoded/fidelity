@@ -56,6 +56,8 @@ Living Cover and a few other visuals need a real graphics card, so a Pi doesn't 
 
 **Your TV's remote** works through the HDMI cable if the TV supports HDMI-CEC, which each maker names differently: Anynet+ (Samsung), SimpLink (LG), Bravia Sync (Sony), and so on. It may need turning on in the TV's settings. USB remotes and keyboards work too.
 
+**The TV comes on with the needle**, over the same cable. A record the Pi knows is enough; anything else has to play for ten seconds. Fifteen quiet minutes later the TV goes off again. It only wakes a TV that says it's off, never takes over from something else, and only switches off a TV that it switched on. If you switch it off during a record, it stays off until half an hour after the music. *TV on with the needle* and *TV off after* are under Settings. Run `~/.local/bin/fidelity cec` to see what your TV answers to, and `fidelity cec test` to switch it off and on once.
+
 ### Listening on the Pi
 
 **Now playing** defaults to Automatic. The card stays for a minute after a song is identified or changes. When naming is off, a detected gap starts the next minute. Periodic shows 15 seconds every two minutes, Always keeps it visible and Minimal waits for you. Press OK to bring a hidden card back for 15 seconds. Up or Down always opens the menu during playback.

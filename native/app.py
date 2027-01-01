@@ -47,7 +47,7 @@ RUN = Path(os.environ.get("FIDELITY_RUN") or Path(os.environ.get("XDG_RUNTIME_DI
 SERVER = "http://127.0.0.1:" + os.environ.get("FIDELITY_PORT", "8080")
 TV = "fidelity-tv.service"
 VISUALS = (("living-build", "Your cover", "build"), ("lavalamp", "Lava lamp", "lamp"), ("liquid", "Liquid", "liquid"), ("projectm", "projectM", "milk"))  # what phones call it, its name, and what fidelity-native calls it
-CHOICES = {"Motion": ("Full", "Gentle"), "Now playing": ("Automatic", "Periodic", "Always", "Minimal"), "Idle": ("Clock", "Black", "Visual"), "Videos": ("In the cover", "Behind the cover", "Off")}
+CHOICES = {"Motion": ("Full", "Gentle"), "Now playing": ("Automatic", "Periodic", "Always", "Minimal"), "Idle": ("Clock", "Black", "Visual"), "Videos": ("In the cover", "Behind the cover", "Off"), "TV off after": ("15 minutes", "30 minutes", "1 hour", "Never")}
 SIDES = "ABCDEFGH"
 KEYS = ("up", "down", "left", "right", "ok", "back", "menu", "info", "lyrics")
 LISTENS = ("mic", "known", "careful", "songs", "learn", "forget", "claps")  # orders for the process that listens
@@ -346,6 +346,8 @@ class App:
         self.known, self.knows = Known(STATE / "known"), None
         self.mine, self.suited, self.shown, self.no_milk = False, None, [], False  # mine: someone picked the visual, for this record
         self.clapping = False
+        self.tv, self.tv_at, self.tv_busy = {}, 0, False  # what the TV says about itself, if it shares its remote
+        self.tv_asked, self.tv_left, self.music_since = False, None, None  # tv_left: someone switched it off during a record
         self.preset, self.preset_at, self.been, self.presets, self.misses = None, 0, [], None, 0
 
     # ---------- the drawing program
@@ -563,6 +565,46 @@ class App:
         return {**answer, "at": clip["from"], "duration": clip["seconds"]}
 
     # ---------- the record
+
+    # ---------- the TV itself, over HDMI-CEC: box/remote.py
+
+    def tell_tv(self, what):
+        def then(answer):
+            self.tv_busy = False
+            if isinstance(answer, dict):
+                before, self.tv = self.tv, answer
+                # Off, and not by us: whoever did that is done with it for now.
+                if before.get("power") == "on" and answer.get("power") == "off" and answer.get("answer") != "off" and self.ear.music:
+                    self.tv_left = time.monotonic()
+        self.tv_busy = True
+        self.work(lambda: ask("/api/tv", {"do": what}, 4), then)
+
+    def mind_the_tv(self, now):
+        """On when a record starts, and off again a while after it. It only wakes a TV that is off, and only switches off one that it woke."""
+        music = self.ear.music
+        self.music_since = (self.music_since or now) if music else None
+        if music:
+            if self.tv_left:
+                self.tv_left = now  # it's still that record, or the next side of it
+        else:
+            self.tv_asked = False
+            if self.tv_left and now - self.tv_left > 1800:
+                self.tv_left = None
+        if self.tv_busy or not RELEASE:
+            return
+        if music and not self.tv_asked and not self.tv_left and self.settings.get("needle", True):
+            # A record that it knows is enough. Anything else has to go on for a while: bells aren't a record.
+            if (self.knows and now - self.knows[2] < 2) or (self.follow and self.follow.verified) or now - self.music_since > 10:
+                self.tv_asked = True
+                if self.tv.get("power") != "on":
+                    return self.tell_tv("on")
+        after = {"15 minutes": 900, "30 minutes": 1800, "1 hour": 3600}.get(self.choice("TV off after"))
+        if after and self.tv.get("woke") and not music and now - max(self.quiet_since, self.awake) > after:
+            self.tv["woke"] = False
+            return self.tell_tv("off")
+        if now - self.tv_at > 5:
+            self.tv_at = now
+            self.tell_tv("status")
 
     def ask_if_music(self):
         """Only drums, or only a voice? Then it can't be sure by itself. If Shazam knows it, it's music. At most once in
@@ -1040,6 +1082,8 @@ class App:
             (more, "Know my records", None, self.settings.get("remember", True), self.flip_remember),
             (more, "Listening history", None, self.settings.get("history", False), flip("history", False)),
             (more, "When it's quiet", self.choice("Idle"), None, step("Idle")),
+            (more, "TV on with the needle", None, self.settings.get("needle", True), flip("needle", True)),
+            (more, "TV off after", self.choice("TV off after"), None, step("TV off after")),
             (more, "TV timing", f"{self.settings.get('delay', 0)} ms", None, self.move_delay),
             (more, "Set timing by clapping", None, None, lambda by: self.clap()),
             (more, "Reconnect microphone", None, None, lambda by: (self.order("mic"), self.tip("Reconnecting the microphone", 2.5))),
@@ -1380,7 +1424,9 @@ class App:
                     self.tip("", 0)
         # It goes on listening when the TV is off, so that it's ready at once. But nobody sees a name then, so nobody is asked for
         # one, unless you want your plays counted.
-        seen = not self.dark_since or now - self.dark_since < 10 or self.settings.get("history", False)
+        self.mind_the_tv(now)
+        off = self.tv.get("power") == "off" or (self.dark_since and now - self.dark_since > 10)
+        seen = not off or self.settings.get("history", False)
         if seen:
             self.ask_if_music()
         if self.follow and seen:

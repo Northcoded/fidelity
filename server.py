@@ -10,6 +10,7 @@
   /api/album        which album is that song on, and which others could it be?
   /api/lyrics       words, in time with the music
   /api/depth        how far away everything on a cover is, if this computer can tell
+  /api/tv           is the TV on? And on, off or look: what else it says about itself
   /api/stage        what the page is showing, for phones used as a remote
   /api/phones       the address a phone should open
   /api/names        may Fidelity name records? (off until you say yes)
@@ -21,6 +22,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import queue
 import re
 import sqlite3
 import threading
@@ -144,7 +146,7 @@ def picture(app, covers, state, path):
         return None
 
 
-def make_handler(app, covers, state, watcher, names, tv, phones, depth):
+def make_handler(app, covers, state, watcher, names, tv, tv_orders, phones, depth):
     performance = PerformanceLog(state)
     pack = projectm.Pack(state)
     recovery = Recovery(state)
@@ -250,7 +252,7 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
         def do_POST(self):
             length = self.headers.get("Content-Length") or "0"
             size, most = int(length) if length.isascii() and length.isdigit() else -1, 2_000_000 if self.path == "/api/identify" else 50_000
-            if not self.local() or not 0 <= size <= most or self.path not in ("/api/heartbeat", "/api/identify", "/api/album", "/api/names", "/api/stage", "/api/phones", "/api/confirmed", "/api/listens", "/api/projectm/recovery", "/api/projectm/profile", "/api/projectm/bench"):
+            if not self.local() or not 0 <= size <= most or self.path not in ("/api/heartbeat", "/api/identify", "/api/album", "/api/names", "/api/stage", "/api/phones", "/api/confirmed", "/api/listens", "/api/projectm/recovery", "/api/projectm/profile", "/api/projectm/bench", "/api/tv"):
                 self.close_connection = True
                 return self.reply({"error": "Not found"}, status=404)
             body = self.rfile.read(size)
@@ -262,6 +264,12 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
                     raise ValueError
             except ValueError:
                 return self.reply({"error": "Not JSON"}, status=400)
+            if self.path == "/api/tv":  # on, off or look: box/remote.py
+                if not self.kiosk_local():
+                    return self.reply({"error": "Kiosk only"}, status=403)
+                if sent.get("do") in ("on", "off", "look"):
+                    tv_orders.put((sent["do"], sent.get("force") is True))
+                return self.reply(tv)
             if self.path == "/api/projectm/bench":
                 if not self.kiosk_local():
                     return self.reply({"error":"Kiosk only"},status=403)
@@ -397,13 +405,14 @@ def make_handler(app, covers, state, watcher, names, tv, phones, depth):
 def serve(app, covers, state, port, dev=False, host="127.0.0.1", phone_port=8799):
     app, covers, state = Path(app), Path(covers), Path(state)
     watcher, tv = Watcher(app, covers, state, dev), {"state": "off"}
+    tv_orders = queue.Queue()
     names = Names(state, lambda: list_records(covers), watcher.names_changed)
     phones = Phones(app, state, lambda path: picture(app, covers, state, path), watcher.send)
     phones.start(phone_port)
-    server = ThreadingHTTPServer((host, port), make_handler(app, covers, state, watcher, names, tv, phones, Depth(state)))
+    server = ThreadingHTTPServer((host, port), make_handler(app, covers, state, watcher, names, tv, tv_orders, phones, Depth(state)))
     server.daemon_threads = True
     if not dev:  # your computer's screen doesn't need one
-        threading.Thread(target=remote.run, args=(watcher.press, tv), daemon=True).start()
+        threading.Thread(target=remote.run, args=(watcher.press, tv, tv_orders), daemon=True).start()
     threading.Thread(target=watcher.run, daemon=True).start()
     return server
 
