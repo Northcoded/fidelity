@@ -48,6 +48,9 @@ changes to `src/` have to be built by GitHub.
 - **Lyrics.** They roll by in time, and the light runs over each line as it begins. The cover moves over to make room for them, and
   comes back when nobody sings for a while. Three dots count down a pause. LRCLIB times whole lines and not words, so that's
   how exact it is. ([`src/overlay.h`](src/overlay.h))
+- **Lyrics in grains.** With *Your cover*, a song's big lines are written in grains of the cover, in its own colours: the one with
+  the title in it, and what comes back, like a chorus. They're gone again with the next line. *Lyrics in grains* in Settings turns
+  it off, and so does *Gentle* motion. ([`src/written.h`](src/written.h), [`src/big.h`](src/big.h))
 - **Drops.** When the bass goes missing and the rest carries on, the cover rises and strains; when it comes back, the cover
   bursts. *React to drops* in the menu turns it off. ([`src/drop.h`](src/drop.h), after Pulsr)
 - **Ridges** is the song as a range of mountains. Each ridge is a moment of it: notes are peaks at their own pitch, the bass is the

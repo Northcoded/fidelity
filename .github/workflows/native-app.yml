@@ -75,6 +75,7 @@ jobs:
           python3 native/tests/parts.py native/out/fidelity-native
           python3 native/tests/drop.py native/out/fidelity-native
           python3 native/tests/sure.py native/out/fidelity-native
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror native/tests/big.cpp -o /tmp/big-test && /tmp/big-test
           g++ -std=c++17 -O2 -Wall -Wextra -Werror native/tests/audio_link.cpp -o /tmp/audio-link-test
           /tmp/audio-link-test
           python3 native/tests/processes.py native/out/fidelity-native

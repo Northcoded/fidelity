@@ -565,7 +565,7 @@ int main(int argc, char** argv) {
                     visual = o["to"];
                     if (f > 0 && melt.remember(canvas)) melt.begin(visual == "build", false);
                 }
-                build.aside = overlay.aside();
+                build.aside = overlay.aside(), overlay.beat = music.kick;
                 if (visual == "milk" && milk.ready()) milk.draw(canvas, sounds, 60);
                 else if (visual == "lamp") lamp.draw({canvas.frame, w, h}, listener, music, 1 / 60.0);
                 else if (visual == "ridges") ridges.draw({canvas.frame, w, h}, listener, music, 1 / 60.0);
@@ -707,7 +707,7 @@ int main(int argc, char** argv) {
             ridges.hear(sounds);
             music.listen(sounds, listener);
             music.hear(listener, real);
-            build.aside = overlay.aside();
+            build.aside = overlay.aside(), overlay.beat = music.kick, overlay.gentle = music.gentle;
             SDL_GL_GetDrawableSize(window, &w, &h);
             if (w <= 0 || h <= 0) { SDL_Delay(50); continue; }
             int tall = lines > 0 ? int(lines) : std::min(h, visual == "liquid" ? sharpness.tall : visual == "milk" ? dairy.tall : visual == "lamp" ? wick.tall : visual == "ridges" ? range.tall : 1080), broad = int(std::round(double(w) / h * tall));

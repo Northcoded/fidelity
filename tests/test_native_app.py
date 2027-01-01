@@ -603,6 +603,12 @@ class Buttons(unittest.TestCase):
         self.app.sides = SimpleNamespace(read=lambda: ["A", False])
         self.assertEqual(ridges(), "ridges\tlines 0")
 
+    def test_lyrics_in_grains(self):
+        written = lambda: (self.app.refresh(), [o for o in self.orders if o.startswith("written")][-1])[1]  # noqa: E731
+        self.assertEqual(written(), "written\t1")
+        next(r for r in self.app.rows() if r[1] == "Lyrics in grains")[4](1)
+        self.assertEqual(written(), "written\t0")
+
     def test_how_late_the_tv_is(self):
         self.app.ear.music = True
         self.app.clap()
