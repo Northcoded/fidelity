@@ -323,6 +323,9 @@ class App:
         self.look, self.stat, self.mic = {"accent": "rgb(227 160 75)", "card": "rgb(43 38 32)"}, {}, ""
         self.allowed, self.naming_problem = False, ""
         self.follow = self.record = None
+        # The listener owns the playback timeline. Renderers can come and go.
+        self.wall_origin = time.time() - time.monotonic()
+        self.song_generation = 0
         self.sides, self.plays = Sides(self.settings), Plays(lambda event: self.work(lambda: ask("/api/listens", event)))
         self.lines, self.sung = [], (False, 0, 0)
         self.was_music, self.quiet_since, self.song_at, self.recalled = False, time.monotonic(), -1e9, -1e9
@@ -670,6 +673,7 @@ class App:
             self.side_told = True
 
     def start_naming(self):
+        self.song_generation += 1
         self.follow, self.record, self.lines = None, None, []
         self.plays.clear()
         if not self.allowed:
@@ -690,11 +694,15 @@ class App:
         self.begin_song()
 
     def on_track(self, song):
+        if not self.record and self.follow and self.follow.album:
+            return self.on_album(self.follow.album, song)
         if self.record:
             self.record["track"] = song["title"]
         self.begin_song()
 
     def begin_song(self):
+        self.song_generation += 1
+        generation = self.song_generation
         self.song_at, self.recalled = time.monotonic(), -1e9
         f = self.follow
         if f.verified:
@@ -707,7 +715,7 @@ class App:
         def sing(answer):
             if isinstance(answer, Exception):
                 say(f"Lyrics: {answer}")
-            elif self.follow and self.follow.song and self.follow.song["title"] == song["title"]:
+            elif self.follow is f and self.song_generation == generation and self.follow.song:
                 self.lines = answer.get("lines") or []
         self.work(lambda: self.fetch_lyrics(album, song), sing)
 
@@ -1021,6 +1029,9 @@ class App:
     def choose(self, which):
         """Someone wants this one. It stays until the record is over, even if Fidelity picks them."""
         self.mine = True
+        if which != self.visual and self.now_playing() and self.choice("Now playing") != "Minimal":
+            # Make the existing identity visible in the new visual, not a new song.
+            self.recalled = time.monotonic()
         self.put(which)
         self.tip(which[1], 1.8)
 
@@ -1226,14 +1237,40 @@ class App:
         s = self.sides.read()
         return f"Side {s[0]}{'?' if s[1] else ''}" if s else ""
 
+    def record_details(self):
+        """The recognised track, not whatever artwork a visual happens to have loaded."""
+        f = self.follow
+        if f and f.song and f.album:
+            r, song = f.album, f.song
+            return {"title": song["title"], "artist": song["artist"], "album": r["album"], "year": r.get("year"), "cover": r.get("cover")}
+        r = self.record
+        return r and {"title": r.get("track") or r["album"], "artist": r["artist"], "album": r["album"], "year": r.get("year"), "cover": r.get("cover")}
+
+    def now_playing(self):
+        """A stable, scene-independent snapshot. Its anchor lets clients advance
+        progress locally without new messages for every frame.
+        """
+        f = self.follow
+        if not self.ear.music or not f or not f.song or not f.album:
+            return None
+        song, album = f.song, f.album
+        began = song.get("began")
+        next_song = f.next_track()
+        return {**self.record_details(), "album_id": album["id"], "recording_id": song.get("provider_id"),
+                "started_at": round(self.wall_origin + began, 3) if began is not None else None,
+                "duration": song.get("seconds") or None, "verified": bool(f.verified), "side": self.side(),
+                "album_matches": f.sequence_matches,
+                "next": {"title": next_song["title"], "artist": next_song.get("artist") or song["artist"],
+                         "duration": next_song.get("seconds") or None} if next_song else None}
+
     def refresh(self):
-        now, r = time.monotonic(), self.record
+        now, r = time.monotonic(), self.record_details()
         if self.menu and now > self.menu_until:
             self.open_menu(False)
         if self.code_until and now > self.code_until:
             self.hide_code()
         if r:
-            self.show("card", int(self.ear.music and self.card_on()), r.get("track") or r["album"], r["artist"], ", ".join(filter(None, [r["album"] if r.get("track") else "", r.get("year"), self.side()])))
+            self.show("card", int(self.ear.music and self.card_on()), r["title"], r["artist"], ", ".join(filter(None, [r["album"] if r["title"] != r["album"] else "", r.get("year"), self.side()])))
         else:
             self.show("card", 0, "", "", "")
         at = self.follow.position() if self.follow else None
@@ -1261,10 +1298,10 @@ class App:
 
     def stage(self):
         """What phones see. The same as whatIsOn() in app/js/main.js."""
-        r, f = self.record, self.follow
+        f = self.follow
         return {
             "accent": self.look["accent"], "card": self.look["card"], "screen": None, "asking": self.asking, "music": self.ear.music,
-            "record": r and {"title": r.get("track") or r["album"], "artist": r["artist"], "album": r["album"], "year": r.get("year"), "cover": r.get("cover")},
+            "record": self.record_details(), "now_playing": self.now_playing(),
             "diagnostics": f"{self.stat.get('fps', 0):.0f} fps · {self.stat.get('height', 0)}p" if self.settings.get("details") else None,
             "visual": self.visual[0], "visuals": [{"id": v[0], "name": v[1]} for v in VISUALS],
             "side": self.side(), "rows": [{"name": n, "group": group, "value": v or ("On" if on else "Off" if on is not None else None), **({"on": on} if on is not None else {})} for group, n, v, on, act in self.rows() if act and n not in ("Visual", "Album", "Phone remote", "Web version")],
@@ -1285,7 +1322,8 @@ class App:
         if now - self.beat_at > 10 and self.stat and (now - self.stat_at < 40 or not RELEASE):  # no pictures, no sign of life
             self.beat_at, s, f = now, self.stat, self.follow
             beat = {"version": RELEASE or "native", "ok": True, "kiosk": bool(RELEASE), "frame_age": round((now - self.stat_at) * 1000), "fps": 0 if self.idle() else round(s.get("fps", 0)), "target_fps": 60, "scene": "native-" + self.visual[2], "height": s.get("height"), "idle": self.idle(),
-                    "music": self.ear.music, "bpm": self.ear.bpm, "sound": round(self.ear.db), "room": round(self.ear.floor), "mic": self.mic, "render_sample": not self.idle(), "names": f.state if f else "not naming records"}  # fmt: skip
+                    "music": self.ear.music, "bpm": self.ear.bpm, "sound": round(self.ear.db), "room": round(self.ear.floor), "mic": self.mic, "render_sample": not self.idle(), "names": f.state if f else "not naming records",
+                    "now_playing": self.now_playing()}  # fmt: skip
             self.work(lambda: ask("/api/heartbeat", beat, 5))
 
     def profile(self):
@@ -1404,6 +1442,7 @@ class App:
     def tick(self):
         now, ear = time.monotonic(), self.ear
         if ear.music != self.was_music:
+            self.song_generation += 1  # old asynchronous lyrics must not attach to a new occurrence
             self.was_music = ear.music
             if ear.music:
                 self.record, self.song_at = None, now
@@ -1502,7 +1541,8 @@ class App:
                 fresh.write_text(json.dumps({"time": time.time(), "version": RELEASE, "frame_age": round(frozen * 1000) if self.stat else 999999, "fps": round(self.stat.get("fps", 0)), "scene": "native-" + self.visual[2],
                                              "height": self.stat.get("height"), "safe": self.safe, "idle": self.idle(), "music": self.ear.music, "mic": self.mic, "sound": round(self.ear.db), "room": round(self.ear.floor),
                                              "bpm": self.ear.bpm, "audio_pid": self.audio.pid if self.audio else None, "audio_age": round((now - self.audio_at) * 1000),
-                                             "waiting_display": disconnected or not self.stat, "hdmi": ports, "profile": self.profile()}))
+                                             "waiting_display": disconnected or not self.stat, "hdmi": ports, "profile": self.profile(),
+                                             "now_playing": self.now_playing()}))
                 fresh.replace(RUN / "alive.json")
             except OSError as problem:
                 say(f"Couldn't say that it's alive: {problem}")

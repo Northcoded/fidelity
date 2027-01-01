@@ -81,7 +81,7 @@ function already(change, what) {
 }
 
 function hero() {
-  const r = stage.record;
+  const playing = stage.now_playing, r = playing || stage.record;
   if (!r) return el("header", { class: "quiet" }, el("h1", {}, stage.music ? "Listening" : "Waiting for the needle"));
   return el(
     "header",
@@ -89,7 +89,9 @@ function hero() {
     r.cover && el("div", { class: "cover" }, cover(r.cover)),
     el("h1", {}, r.title),
     el("p", { class: "artist" }, r.artist),
-    el("p", {}, [r.album !== r.title && r.album, r.year, stage.side].filter(Boolean).join(", ")),
+    el("p", {}, [r.album !== r.title && r.album, r.year, playing?.side || stage.side].filter(Boolean).join(", ")),
+    playing?.verified === false && el("p", {}, "Checking this track"),
+    playing?.next && el("p", {}, (playing.album_matches >= 2 ? "Next on this album: " : "Likely next: ") + playing.next.title),
   );
 }
 

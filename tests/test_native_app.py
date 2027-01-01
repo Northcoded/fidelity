@@ -463,6 +463,80 @@ class Buttons(unittest.TestCase):
         self.assertEqual(native.Known(self.app.known.folder).of(self.app.known.name(one))[1]["album"], "The Best Of")
         self.assertEqual(list(self.app.known.albums), ["8"])
 
+    def test_now_playing_belongs_to_listener_not_the_visual(self):
+        f, clock = self.playing()
+        app = self.app
+        f.album = {**self.album, "artist": "Various Artists"}
+        clock[0] = 130
+        one = {"title": "One", "artist": "Us", "provider_id": "11", "offset": 20}
+        f.settle({"found": one, "at": 120, "end": 130}, None)
+        app.on_album(f.album, f.song)
+        app.lines = [{"at": 17, "text": "A line"}]
+        app.song_at -= 90
+        before, identity = app.now_playing(), f.song
+        self.assertEqual((before["title"], before["artist"], before["album"], before["next"]["title"]), ("One", "Us", "Both", "Two"))
+        self.assertEqual(before["album_matches"], 1)
+        for visual in native.VISUALS:
+            app.choose(visual)
+            self.assertEqual(app.stage()["now_playing"], before)
+            self.assertIs(f.song, identity)
+            self.assertEqual(app.lines, [{"at": 17, "text": "A line"}])
+        # A replacement drawing process has no cached card/lyrics or playhead.
+        app.sent.clear()
+        app.sung = (False, 0, 0)
+        self.orders.clear()
+        app.refresh()
+        self.assertTrue(any(o.startswith("card\t1\tOne\tUs") for o in self.orders))
+        self.assertIn("lyrics\t17\x1fA line", self.orders)
+        self.assertIn("sing\t1\t30", self.orders)
+        self.assertEqual(app.now_playing(), before)
+
+    def test_fingerprint_recognition_also_resolves_a_compilation(self):
+        f, clock = self.playing()
+        one, two, three = ({"title": t, "artist": "Us", "provider_id": str(i)} for i, t in enumerate(("One", "Two", "Three")))
+        orig1 = {**self.album, "id": "original-1", "tracks": [self.album["tracks"][0]]}
+        orig2 = {**self.album, "id": "original-2", "tracks": [self.album["tracks"][1]]}
+        best = {**self.album, "id": "best", "album": "Greatest Hits", "tracks": [*self.album["tracks"], {**three, "seconds": 150}]}
+        jobs = []
+        f.work = lambda job, then: jobs.append((job, then))
+        clock[0] = 110
+        f.recall(one, orig1, [100])
+        clock[0] = 315
+        f.recall(two, orig2, [300])
+        self.assertEqual(f.song["title"], "Two")  # immediate local recognition
+        self.assertEqual(f.album["id"], "original-2")
+        self.assertEqual([s["title"] for s in f.heard], ["One", "Two"])
+        self.assertEqual(len(jobs), 1)
+        f.album_for = lambda song, heard, wrong: {"album": best, "others": [], "together": True}
+        job, then = jobs[0]
+        then(job())
+        self.assertEqual(f.album["id"], "best")
+        self.assertEqual((f.next_track()["title"], f.sequence_matches), ("Three", 2))
+        self.assertEqual(self.app.now_playing()["next"]["title"], "Three")
+
+    def test_confirmed_album_predicts_through_a_short_quiet_gap(self):
+        f, clock = self.playing()
+        three = {"title": "Three", "artist": "Us", "seconds": 150}
+        f.album = {**self.album, "tracks": [*self.album["tracks"], three]}
+        f.heard = [{"title": t, "artist": "Us"} for t in ("One", "Two")]
+        f.song = {"title": "Two", "artist": "Us", "seconds": 180, "began": 200, "guess": False}
+        clock[0] = 380
+        self.app.ear.music = False
+        f.tick()
+        self.assertIsNone(f.song)
+        clock[0] = 387
+        self.app.ear.music = True
+        f.tick()
+        self.assertEqual((f.album["id"], f.song["title"], f.song["guess"], f.song["began"]), ("7", "Three", True, 387))
+        self.assertIsNone(f.verified)
+        self.app.ear.music = False
+        f.tick()
+        clock[0] += 60
+        self.app.ear.music = True
+        f.tick()
+        self.assertIsNone(f.song)
+        self.assertEqual(f.heard, [])
+
     def test_the_oldest_songs_make_room(self):
         known = self.app.known
         known.folder.mkdir(parents=True, exist_ok=True)

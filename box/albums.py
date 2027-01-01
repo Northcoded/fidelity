@@ -53,6 +53,39 @@ def has(album, song):
             return place
 
 
+def sequence_fit(album, songs):
+    """Longest ordered suffix, then adjacent transitions, then fewest skipped tracks.
+
+    A song can be on several albums (or twice on the same album). Membership alone
+    is not evidence that the listener is playing that release.
+    """
+    songs = list(songs)[-5:]
+    if len(songs) < 2:
+        return (0, 0, 0)
+    # Normalise each title once, not once for every candidate suffix.
+    tracks = [(plain(t["title"]), plain(t.get("artist") or album["artist"])) for t in album["tracks"]]
+    matches = []
+    for song in songs:
+        title, artist = plain(song["title"]), plain(song["artist"])
+        matches.append([i for i, (t, a) in enumerate(tracks) if t == title and a and artist and (a in artist or artist in a)])
+    if not matches[-1] or not matches[-2]:
+        return (0, 0, 0)
+    for first in range(len(songs) - 1):
+        positions = {}
+        for n, indexes in enumerate(matches[first:]):
+            if not n:
+                positions = {i: (0, 0) for i in indexes}
+            else:
+                positions = {i: max((adjacent + int(i == prev + 1), skipped - (i - prev - 1))
+                                    for prev, (adjacent, skipped) in positions.items() if prev < i)
+                             for i in indexes if any(prev < i for prev in positions)}
+            if not positions:
+                break
+        if positions:
+            return (len(songs) - first, *max(positions.values()))
+    return (0, 0, 0)
+
+
 def read_answer(answer):
     """Usable provider match, or None. Presence of track metadata alone is not a match."""
     if not isinstance(answer, dict):
@@ -118,6 +151,7 @@ class Library:
         self.lock = threading.Lock()
         self.asked = []
         self.looking, self.ready = threading.Lock(), None  # the last question, and what was found
+        self.ready_at = 0
         self.shelves = {}  # song: every album it is on
         try:
             self.played = json.loads((folder / "albums.json").read_text())
@@ -168,7 +202,8 @@ class Library:
             })  # fmt: skip
         if len(self.shelves) > 100:
             self.shelves.clear()
-        self.shelves[key] = found
+        if found:  # a temporary empty catalogue response must not poison future attempts
+            self.shelves[key] = found
         return found
 
     def candidates(self, song, heard=()):
@@ -220,9 +255,14 @@ class Library:
     def album_for(self, song):
         """(the album, the other albums it could be)"""
         known = self.already_played(song)
-        if known:
+        if known and known.get("tracks"):
             return self.from_memory(known), []
-        album, others = self.look_up(song)
+        try:
+            album, others = self.look_up(song)
+        except (OSError, ValueError):
+            if known:
+                return self.from_memory(known), []
+            raise
         self.remember(album)
         return album, others
 
@@ -233,15 +273,24 @@ class Library:
         """The record that has this song and the ones heard before it, as album_for gives it, or None.
 
         `wrong` is the record it was taken for, if that was only a guess. It's forgotten."""
-        for known in self.played:
-            if known["id"] != wrong and all(has(known, s) is not None for s in (*heard, song)):
-                album, others = self.from_memory(known), []
-                break
-        else:
-            answer = self.look_up(song, heard)
-            if not answer:
-                return None
+        heard = list(heard)[-4:]
+        songs = [*heard, song]
+        known = max(self.played, key=lambda a: sequence_fit(a, songs), default=None)
+        score = sequence_fit(known, songs) if known else (0, 0, 0)
+        perfect = (len(songs), len(songs) - 1, 0)
+        answer = None
+        if score != perfect:
+            try:
+                answer = self.look_up(song, heard)
+            except (OSError, ValueError):
+                if not score[0]:
+                    raise
+        if answer and sequence_fit(answer[0], songs) > score:
             album, others = answer
+        elif score[0]:
+            album, others = self.from_memory(known), []
+        else:
+            return None
         self.played = [a for a in self.played if a.get("picks") or a["id"] != wrong or wrong == album["id"]]
         self.remember(album)
         return album, others
@@ -250,22 +299,37 @@ class Library:
         """The same for a song not played before, without remembering it: it may turn out to be a wrong guess."""
         with self.looking:
             key = [(plain(s["artist"]), plain(s["title"])) for s in (song, *heard)]
-            if not self.ready or self.ready[0] != key:
+            stale_empty = self.ready and (not self.ready[1] or not self.ready[1][0].get("tracks")) and time.monotonic() - self.ready_at > 60
+            if not self.ready or self.ready[0] != key or stale_empty:
                 self.ready = (key, self.find_with(song, heard) if heard else self.find(song))
+                self.ready_at = time.monotonic()
             return self.ready[1]
 
     def find_with(self, song, heard):
-        others, fits = self.candidates(song, heard[-4:]), []
-        for other in others[:4]:
-            album = {**self.open(other, song, picture=False), "picture": other["picture"]}
-            if all(has(album, s) is not None for s in (*heard, song)):
-                fits.append(album)
-                if has(album, song) == has(album, heard[-1]) + 1:
-                    fits = [album]  # one song straight after the other: this is it
+        songs = [*heard[-4:], song]
+        perfect = (len(songs), len(songs) - 1, 0)
+        best, score, tried, others = None, (0, 0, 0), set(), []
+        # A previous unrelated song, or an incomplete search result, must not
+        # permanently stop the last two or three tracks identifying an LP.
+        for recent in (heard[-4:], heard[-2:], heard[-1:], []):
+            for other in self.candidates(song, recent):
+                if other["id"] in tried:
+                    continue
+                if len(tried) >= 6:
                     break
-        if not fits:
+                tried.add(other["id"])
+                others.append(other)
+                album = {**self.open(other, song, picture=False), "picture": other["picture"]}
+                fit = sequence_fit(album, songs)
+                if fit > score:
+                    best, score = album, fit
+                if score == perfect:
+                    break
+            if score == perfect or len(tried) >= 6:
+                break
+        if not best:
             return None
-        album = fits[0]
+        album = best
         return {**album, "cover": self.cover(album["id"], album["album"], album["artist"], album["picture"])}, others
 
     def find(self, song):

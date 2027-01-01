@@ -2,7 +2,7 @@
 //
 // Soon after the music starts it sends a short clip to be named. Every new occurrence needs two independent matching clips.
 // Album lookup can run in parallel; a remembered album cannot bypass confirmation.
-// If a later song isn't on that album, it looks for the record that has all the songs heard this side: a greatest hits.
+// If a later song isn't the next on that album, compare the confirmed sequence on other releases (greatest hits, etc).
 // Once it knows the track list, so it changes to the next song as it begins, and only checks now and then.
 //
 //   onalbum(album, song, others)   a new record; song is what's playing, others are albums it could also be
@@ -14,6 +14,7 @@ const FIRST = 3,
   CLOSE = 15, // a pause this near the end of a song is the end of it
   UNDERWAY = 6, // into the next song, so a long clip hasn't much of the last one in it
   RESYNC = 75,
+  RECORD_GAP = 45,
   PATIENCE = [3, 4, 8, 12, 20, 40, 60]; // seconds
 
 export const plain = (s) =>
@@ -53,9 +54,16 @@ export function follow({identify, expect, albumFor, listener, onalbum, ontrack, 
     candidate = null, verified = null, previous = null, sequence = 0,
     lastRequest = -Infinity, took = 0, started = 0, next = Infinity,
     misses = 0, failures = 0, busy = false, problem = "", wasMusic = false,
-    gaps = 0, visit = 0;
+    gaps = 0, visit = 0, quietAt = -Infinity, resume = null;
   const alike = (a,b) => ((a=plain(a)),(b=plain(b)), !!a && !!b && (a.includes(b)||b.includes(a)));
   const trackOf = s => album?.tracks.find(t => plain(t.title) === plain(s.title) && alike(t.artist || album.artist, s.artist));
+  const fitsSequence = found => {
+    const here = trackOf(found);
+    if (!here) return false;
+    if (!heard.length || same(heard.at(-1),found)) return true;
+    const previous = trackOf(heard.at(-1));
+    return Boolean(previous && album.tracks.indexOf(here) === album.tracks.indexOf(previous)+1);
+  };
   const later = seconds => next = now()+seconds;
   const nextTrack = () => {
     const here = song && trackOf(song);
@@ -66,11 +74,13 @@ export function follow({identify, expect, albumFor, listener, onalbum, ontrack, 
     const track = nextTrack();
     if (track) onsoon?.({title:track.title, artist:track.artist||song.artist, seconds:track.seconds});
   }
-  function turnTo(track, began) {
+  function turnTo(track, began, newRecord=false) {
     visit++; busy=false; verified=null; candidate=null;
     song={title:track.title, artist:track.artist||song.artist, seconds:track.seconds, began, guess:true};
     started=began; misses=0;
-    later(UNDERWAY); ontrack(song); soon();
+    later(UNDERWAY);
+    if(newRecord) onalbum(album,song,others); else ontrack(song);
+    soon();
   }
   function settle(clip, occurrence) {
     const {found,at,end} = clip, track = trackOf(found);
@@ -124,9 +134,9 @@ export function follow({identify, expect, albumFor, listener, onalbum, ontrack, 
     }
     const old=previous, continuing=old && continuous(old.clip,clip) &&
       (anchor(clip)!=null || end-old.verifiedAt<90);
-    const before=album?.id, title=about?.title;
+    const before=album?.id;
     // Commit identity before catalogue work; metadata service failure must not erase a match.
-    const matched=trackOf(found);
+    const matched=fitsSequence(found);
     busy=true;
     try {
       if(!matched) {
@@ -137,14 +147,13 @@ export function follow({identify, expect, albumFor, listener, onalbum, ontrack, 
         if(mine!==visit) return;
         ({album,others}=result);
         guessed=!result.known;
-        if(!result.together) heard=[];
       }
       if(mine!==visit) return;
       if(now()-end>45) {candidate=null; return later(FIRST);}
       settle(clip,continuing?old:null);
       if(!continuing) Promise.resolve(confirm?.({...found, title:found.recording_title||found.title})).catch(()=>{});
       if(before!==album.id) {took=now()-started; onalbum(album,song,others);}
-      else if(title!==song.title) ontrack(song);
+      else if(!same(about,song)) ontrack(song);
       soon();
     } finally {
       if(mine===visit) busy=false;
@@ -153,10 +162,23 @@ export function follow({identify, expect, albumFor, listener, onalbum, ontrack, 
   return {
     tick() {
       if(listener.music!==wasMusic) {
+        if(!listener.music){
+          const upcoming=nextTrack();
+          resume=upcoming && this.sequenceMatches>=2 && song && !song.guess && Math.abs(ends()-now())<CLOSE
+            ? {album,others,song,upcoming,guessed} : null;
+        }
         wasMusic=listener.music; visit++; busy=false;
         album=song=candidate=verified=previous=null;
-        others=heard=[]; guessed=false; misses=failures=0; problem="";
-        if(wasMusic){started=now(); later(FIRST);} else next=Infinity;
+        others=[]; guessed=false; misses=failures=0; problem="";
+        if(wasMusic){
+          if(now()-quietAt>RECORD_GAP) heard=[];
+          started=now(); later(FIRST);
+          if(resume && now()-quietAt<=RECORD_GAP){
+            ({album,others,song,guessed}=resume);
+            turnTo(resume.upcoming,started,true);
+          }
+          resume=null;
+        } else {quietAt=now(); next=Infinity;}
       }
       if(listener.gaps!==gaps) {
         gaps=listener.gaps;
@@ -181,6 +203,18 @@ export function follow({identify, expect, albumFor, listener, onalbum, ontrack, 
     },
     retry:()=>wasMusic&&!busy&&later(0),
     position:()=>song?.began==null?null:now()-song.began,
+    get nextSong(){return nextTrack() || null;},
+    get sequenceMatches(){
+      let count=0, last=null;
+      for(const s of [...heard].reverse()){
+        const track=trackOf(s);
+        if(!track) break;
+        const at=album.tracks.indexOf(track);
+        if(last!==null && at!==last-1) break;
+        count++; last=at;
+      }
+      return count;
+    },
     get album(){return album;},
     get index(){return album&&song?album.tracks.indexOf(trackOf(song)):-1;},
     get song(){return song;},

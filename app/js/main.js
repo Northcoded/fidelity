@@ -108,6 +108,7 @@ let source = null; // who answers questions about the music: the server, or the 
 let historyEnabled = saved.get("listening-history") === true;
 let history = null;
 let follower = null; // what's playing, when records are being named
+let lyricsRequest = 0; // a visual change doesn't change the song or its outstanding lyrics
 let named = null; // the record being played, as the scenes want it
 let fps = 0,
   updateWaiting = null,
@@ -265,6 +266,7 @@ const pictured = () => (current()?.image ? current() : null);
 // ---------- naming what's playing
 
 function startNaming() {
+  lyricsRequest++;
   history?.clear();
   history = null;
   follower = null;
@@ -304,11 +306,11 @@ function startNaming() {
 }
 
 async function sing() {
-  const song = follower.song;
+  const owner = follower, song = owner.song, request = ++lyricsRequest;
   words.set([]);
   try {
-    const { lines } = await source.lyrics(follower.album, song);
-    if (follower?.song?.title === song.title) words.set(lines);
+    const { lines } = await source.lyrics(owner.album, song);
+    if (follower === owner && request === lyricsRequest) words.set(lines);
   } catch (e) {
     console.warn("Lyrics:", e.message);
   }
@@ -1175,6 +1177,16 @@ const NOT_ON_PHONES = ["Visual", "Album", "Phone remote", "Start screen"];
 function whatIsOn() {
   const look = (name) => $("stage").style.getPropertyValue(name).trim();
   const r = live && current();
+  const song = follower?.song, album = follower?.album, next = follower?.nextSong;
+  // A library might still be loading the artwork; the recognition result is already known.
+  const playing = input?.listener.music && song && album ? {
+    title: song.title, artist: song.artist, album: album.album, year: album.year, cover: album.cover,
+    album_id: album.id, recording_id: song.provider_id ?? null,
+    started_at: song.began == null ? null : Math.round(performance.timeOrigin + song.began * 1000) / 1000,
+    duration: song.seconds || null, verified: Boolean(follower.verified), side: named?.side || "",
+    album_matches: follower.sequenceMatches,
+    next: next ? {title: next.title, artist: next.artist || song.artist, duration: next.seconds || null} : null,
+  } : null;
   return {
     accent: look("--accent"),
     card: look("--card"),
@@ -1187,7 +1199,9 @@ function whatIsOn() {
         },
     asking: Boolean(live) && asking(),
     music: Boolean(input?.listener.music),
-    record: r && { title: r.track || r.album, artist: r.artist, album: r.album, year: r.year, cover: r.cover },
+    record: playing ? {title: playing.title, artist: playing.artist, album: playing.album, year: playing.year, cover: playing.cover}
+      : r && { title: r.track || r.album, artist: r.artist, album: r.album, year: r.year, cover: r.cover },
+    now_playing: playing,
     timings: modest ? timing.data.rows : undefined,
     diagnostics: live && ((idle ? "Idle" : Math.round(fps) + " fps · " + live.height + "p") +
       (input.sync && settings["Reference sync"] !== "Off" ? " · " + input.sync.status : "")),
