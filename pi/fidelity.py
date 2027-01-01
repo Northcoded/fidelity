@@ -10,7 +10,7 @@
   fidelity rollback     go back to the last version that worked
   fidelity restart      check for updates and restart Fidelity on the TV
   fidelity logs         follow the logs
-  fidelity projectm     report suspected presets (--reset to retry them)
+  fidelity projectm     why it stopped, if it did (projectm test: tries it step by step)
   fidelity gpu          local per-preset GPU/render profiler (--json or --sort gpu_p95)
   fidelity projectm-bench  compare native and browser projectM (opt-in)
   fidelity performance  daily render metrics (--days 7 --json for export)
@@ -37,6 +37,7 @@ import fcntl
 import hashlib
 import io
 import json
+import math
 import os
 import platform
 import re
@@ -48,6 +49,8 @@ import tarfile
 import time
 import urllib.error
 import urllib.request
+import wave
+import zipfile
 from pathlib import Path
 
 HOME = Path.home()
@@ -472,6 +475,89 @@ def dark():
         return any(DRM.glob("card*-HDMI-A-*/status")) and not displays()
     except OSError:
         return False
+
+
+def kernel_says(since):
+    """The graphics chip's own trouble ends up in the kernel's log, and nowhere else."""
+    try:
+        out = subprocess.run(["journalctl", "-k", "--no-pager", "-o", "cat", "--since", f"@{int(since)}"], text=True, capture_output=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [line for line in out.splitlines() if re.search(r"v3d|vc4|drm|gpu|Out of memory|oom|segfault|fidelity", line, re.I)][-12:]
+
+
+def crash_report():
+    crashes = load("native-crash.json").get("crashes") or []
+    if not crashes:
+        return say("The picture hasn't crashed since this version was installed.")
+    for crash in crashes[:2]:
+        say(f"{time.strftime('%d %b %H:%M', time.localtime(crash['time']))}  {crash['version'][:8]}  {crash['visual']}{' · ' + crash['preset'] if crash.get('preset') else ''}")
+        say(f"  {crash['why']}")
+        say(f"  Last step: {crash.get('step') or 'none'}")
+        for line in crash["said"][-25:]:
+            say(f"  | {line}")
+    for line in kernel_says(crashes[0]["time"] - 60):
+        say(f"  kernel: {line}")
+
+
+def projectm_test():
+    """One thing more each time, until it breaks. Not on the TV, so that can stay on, but on the same graphics chip."""
+    native, sound = CURRENT / "native", RUN / "test.wav"
+    RUN.mkdir(parents=True, exist_ok=True)
+    beat = bytearray()
+    for i in range(48000 * 4):  # a thump twice a second
+        t = i % 24000 / 48000
+        beat += int(12000 * math.sin(380 * t) * math.exp(-t * 12)).to_bytes(2, "little", signed=True)
+    with wave.open(str(sound), "wb") as file:
+        file.setparams((1, 2, 48000, 0, "NONE", ""))
+        file.writeframes(bytes(beat))
+    ours = sorted((native / "presets").glob("*.milk"))
+    first = ours[0]
+    steps = [("Our own lava lamp", ["--visual", "lamp"], 120), ("projectM, one picture", ["--visual", "milk", "--preset", first], 1),
+             ("projectM, small", ["--visual", "milk", "--preset", first, "--size", "640x360"], 300), ("projectM, as on the TV", ["--visual", "milk", "--preset", first], 600),
+             *((f"Ours: {p.stem}", ["--visual", "milk", "--preset", p], 300) for p in ours[1:])]
+    pack = STATE / "projectm.zip"
+    if pack.is_file():
+        with zipfile.ZipFile(pack) as archive:
+            names = sorted(n for n in archive.namelist() if n.lower().endswith(".milk"))
+            for i, name in enumerate(names[:: max(1, len(names) // 8)][:8]):
+                (RUN / f"test{i}.milk").write_bytes(archive.read(name))
+                steps.append((f"Collection: {Path(name).stem[:44]}", ["--visual", "milk", "--preset", RUN / f"test{i}.milk"], 200))
+    else:
+        say("There is no collection on this Pi, so only our own presets are tried.")
+    bad, began = 0, time.time()
+    for name, how, frames in steps:
+        at = time.time()
+        command = [str(native / "fidelity-native"), "--wav", str(sound), "--size", "1280x720", "--frames", str(frames), *map(str, how)]
+        try:
+            done = subprocess.run(command, text=True, errors="replace", capture_output=True, timeout=90, env={**os.environ, "SDL_VIDEODRIVER": "offscreen"})
+            code, out, err = done.returncode, done.stdout, done.stderr
+        except subprocess.TimeoutExpired as stuck:
+            code, out, err = "stuck for 90 s", *((x or b"").decode(errors="replace") if isinstance(x, (bytes, type(None))) else x for x in (stuck.stdout, stuck.stderr))
+        if at == began or name == steps[0][0]:
+            chip = re.search(r'"chip":"([^"]*)"', out)
+            say(f"Chip      {chip[1] if chip else 'unknown'}")
+        good = code == 0 and '"error":0' in out and '"preset":false' not in out
+        say(f"{'ok  ' if good else 'FAIL'}  {name}  ({time.time() - at:.1f} s)")
+        if good:
+            continue
+        bad += 1
+        try:
+            code = signal.Signals(-code).name if isinstance(code, int) and code < 0 else code
+        except ValueError:
+            pass
+        last = re.findall(r'"step":"([^"]*)"', out)
+        say(f"      {code}. Last step: {last[-1] if last else 'none'}")
+        for line in [*(x for x in out.splitlines() if "why" in x or "problem" in x), *err.splitlines()][-25:]:
+            say(f"      | {line[:200]}")
+        if bad == 2:
+            say("That's enough to go by.")
+            break
+    for line in kernel_says(began - 2):
+        say(f"kernel: {line}")
+    for file in RUN.glob("test*"):
+        file.unlink()
+    say("All of it works off the TV. If it still stops on the TV, run: fidelity projectm" if not bad else "Please send all of this.")
 
 
 def projectm_recovery():
@@ -1212,7 +1298,10 @@ def main():
         return tv_exit()
     if command == "watch-tv":
         return monitor()
+    if command == "projectm" and "test" in sys.argv[2:]:
+        return projectm_test()
     if command == "projectm":
+        crash_report()
         recovery = projectm_recovery()
         if "--reset" in sys.argv[2:]:
             recovery.reset()

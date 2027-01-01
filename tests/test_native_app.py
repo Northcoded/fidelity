@@ -483,6 +483,37 @@ class Buttons(unittest.TestCase):
         self.assertNotIn("liquid", seen)
         self.assertNotIn("milk", [native.suits({"title": str(i), "artist": "Us"}, "Dance", 128, (), ("milk",)) for i in range(40)])
 
+    def test_projectm_has_to_work_once(self):
+        app, done = self.app, []
+        app.work = lambda job, then: then(job())
+        app.settings.set("visual", "projectm")
+        with patch.object(native, "ask", lambda *a, **k: {"groups": [["x", 5000]]}):
+            app.change_preset()
+            self.assertEqual(app.preset_name, "Sea Glass")  # one of ours, not one of 5000
+            # It stops before it drew anything.
+            app.process = SimpleNamespace(returncode=-11)
+            app.writer = SimpleNamespace(close=lambda: None, send=done.append)
+            app.handle("native", {"step": "projectM: starting"})
+            app.last_words.append("Crashed here:")
+            app.ended(app.process)
+            crash = json.loads((native.STATE / "native-crash.json").read_text())["crashes"][0]
+            self.assertEqual((crash["why"], crash["preset"], crash["step"], crash["said"]), ("SIGSEGV", "Sea Glass", "projectM: starting", ["Crashed here:"]))
+            # So it isn't picked for a song. Until it has run for a while.
+            picks = lambda: {native.suits({"title": str(i), "artist": "Us"}, "Dance", 128, (), () if app.settings.get("milk works") else ("milk",)) for i in range(20)}  # noqa: E731
+            self.assertNotIn("milk", picks())
+            app.handle("native", {"stat": "", "visual": "milk"})
+            app.milk_since -= 30
+            app.handle("native", {"stat": "", "visual": "milk"})
+            self.assertTrue(app.settings.get("milk works"))
+            self.assertIn("milk", picks())
+            app.presets = None
+            names = set()
+            for _ in range(5):
+                app.presets = ["/a.milk", "/b.milk", "/c.milk"]
+                app.change_preset()
+                names.add(app.preset_name)
+            self.assertLessEqual(names, {"a", "b", "c"})
+
     def test_nobody_is_asked_when_the_tv_is_off(self):
         ticks = []
         self.app.follow = SimpleNamespace(tick=lambda: ticks.append(1), song=None, album=None, verified=None, position=lambda: None, state="")
