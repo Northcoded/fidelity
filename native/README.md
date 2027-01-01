@@ -2,7 +2,7 @@
 
 Fidelity on a Raspberry Pi 4 with no browser in between. This is what a 64-bit Pi shows. The browser version is for other computers.
 
-**What it has now:** four visuals (your cover, building itself out of grains, a lava lamp, Liquid, and the real projectM), naming records and following them,
+**What it has now:** five visuals (your cover, building itself out of grains, a lava lamp, Liquid, Ridges, and the real projectM), naming records and following them,
 the info card, lyrics, album correction, sides, listening counts, the menu, the TV's remote, phones as a remote, and the
 clock when nothing is playing. **What it doesn't have yet:** the other visuals, changing visual by itself, and themes.
 
@@ -50,6 +50,9 @@ changes to `src/` have to be built by GitHub.
   how exact it is. ([`src/overlay.h`](src/overlay.h))
 - **Drops.** When the bass goes missing and the rest carries on, the cover rises and strains; when it comes back, the cover
   bursts. *React to drops* in the menu turns it off. ([`src/drop.h`](src/drop.h), after Pulsr)
+- **Ridges** is the song as a range of mountains. Each ridge is a moment of it: notes are peaks at their own pitch, the bass is the
+  hills under them, and a kick runs through the range as a wave. As lines, as solid mountains in the mist (*Ink*), or with *Two
+  sides*: side A rolls away from you, and side B towards you. ([`src/ridges.h`](src/ridges.h))
 - **The lava lamp** has the cover's own colours. The bass warms the pool, the kick lights the bulb, and before a drop the wax
   crowds into one. ([`src/lamp.h`](src/lamp.h))
 - **Real depth.** [`depth.py`](depth.py) works out what's near and far on a cover, on the Pi itself, once for each cover. The

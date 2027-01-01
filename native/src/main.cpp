@@ -1,11 +1,11 @@
 // Fidelity, native: the part that listens and draws. app.py starts it, and decides everything else.
 //
-//   fidelity-native [--cover picture] [--mic part-of-its-name] [--room dB] [--height lines] [--visual build|lamp|liquid] [--windowed]
+//   fidelity-native [--cover picture] [--mic part-of-its-name] [--room dB] [--height lines] [--visual build|lamp|liquid|ridges] [--windowed]
 //
 // It talks in lines of JSON on stdout: what it hears ("ear", ten times a second), keys, and how it's doing ("stat").
 // It takes orders on stdin, a line each:
 //   cover <file><tab><depth><tab><object>   depth <file>   object <file>   video <file><tab><seconds><tab><1 in the cover, 2 behind it>   at <seconds>
-//   preset <file>   visual <build|lamp|liquid|milk>   gentle <0|1>   gather <1: nobody knows yet what's on, 0: nobody will say>   leave   known   careful <0|1>   chill <0|1>   delay <milliseconds>   claps <0|1>   height <lines>   clip <seconds>   mic   measure <name> <seconds>   quit
+//   preset <file>   visual <build|lamp|liquid|ridges|milk>   ridges <lines|ink> <1: towards you>   gentle <0|1>   gather <1: nobody knows yet what's on, 0: nobody will say>   leave   known   careful <0|1>   chill <0|1>   delay <milliseconds>   claps <0|1>   height <lines>   clip <seconds>   mic   measure <name> <seconds>   quit
 //   songs <folder, or nothing>   learn <name><tab><when it began><tab><from><tab><until>   forget <name>
 // and those of overlay.h, whose parts have tabs between them.
 // Nothing it hears is written to disk. A clip goes to whoever started it, down the pipe, and only when asked for.
@@ -23,6 +23,7 @@
 #include "melt.h"
 #include "milk.h"
 #include "recall.h"
+#include "ridges.h"
 #include "sure.h"
 #include "audio_link.h"
 #include "frame_profile.h"
@@ -469,6 +470,9 @@ int main(int argc, char** argv) {
         Build build;
         Liquid liquid;
         Lamp lamp;
+        Ridges ridges;
+        auto shape = [&](const std::string& s) { ridges.style = s.rfind("ink", 0) == 0 ? Ridges::INK : Ridges::LINES, ridges.towards = s.size() > 1 && s.substr(s.size() - 2) == " 1"; };
+        if (o.count("ridges")) shape(o["ridges"]);
         Melt melt;
         Music music;
         Video video;
@@ -516,7 +520,7 @@ int main(int argc, char** argv) {
             char look[200];
             std::snprintf(look, sizeof look, "{\"accent\":\"rgb(%d %d %d)\",\"card\":\"rgb(%d %d %d)\"}", int(c->accent[0] * 255), int(c->accent[1] * 255), int(c->accent[2] * 255), int(c->panel[0] * 255), int(c->panel[1] * 255), int(c->panel[2] * 255));
             std::puts(look), std::fflush(stdout);
-            liquid.wear(*c), lamp.wear(*c), overlay.wear(*c), build.wear(std::move(c));
+            liquid.wear(*c), lamp.wear(*c), ridges.wear(*c), overlay.wear(*c), build.wear(std::move(c));
         };
 
         if (files) {
@@ -551,6 +555,7 @@ int main(int argc, char** argv) {
                     listener.open += ((listener.music && sure.music ? 1 : 0) - listener.open) * near(1 / 60.0, 4);
                     if (f / 60.0 >= number("named", 1e9) && build.gathering()) wearing = "?", read(o["cover"]), reader.join(), dress();
                 }
+                ridges.hear(sounds);
                 music.listen(sounds, listener);
                 music.hear(listener, 1 / 60.0);
                 if (bench) glFinish();
@@ -563,6 +568,7 @@ int main(int argc, char** argv) {
                 build.aside = overlay.aside();
                 if (visual == "milk" && milk.ready()) milk.draw(canvas, sounds, 60);
                 else if (visual == "lamp") lamp.draw({canvas.frame, w, h}, listener, music, 1 / 60.0);
+                else if (visual == "ridges") ridges.draw({canvas.frame, w, h}, listener, music, 1 / 60.0);
                 else if (visual == "liquid") liquid.draw({canvas.frame, w, h}, listener, music.drop, f / 60.0, 1 / 60.0);
                 else build.draw({canvas.frame, w, h}, music);
                 melt.draw({canvas.frame, w, h}, 1 / 60.0);
@@ -599,7 +605,7 @@ int main(int argc, char** argv) {
         double ring = 0; // when the ring for clapping began
         listener.open = 0;
         Governor governor;
-        Sharpness sharpness, dairy, wick; // Liquid's, projectM's, and the lamp's
+        Sharpness sharpness, dairy, wick, range; // Liquid's, projectM's, the lamp's, and that of Ridges
         wick.tall = 720;
         dairy.tall = 720;
         GpuTimer gpu;
@@ -616,7 +622,7 @@ int main(int argc, char** argv) {
         const double started = last;
         auto change = [&](const std::string& to) {
             const std::string from = visual;
-            if (to == "build" || to == "lamp" || to == "liquid" || (to == "milk" && milk.open(home))) visual = to;
+            if (to == "build" || to == "lamp" || to == "ridges" || to == "liquid" || (to == "milk" && milk.open(home))) visual = to;
             governor.costs.clear(), sharpness.costs.clear();
             if (visual == from) return;
             if (!overlay.idle() && last > started + 3) {
@@ -627,6 +633,7 @@ int main(int argc, char** argv) {
                     melt.was.size(960, 540, GL_RGBA8, GL_UNSIGNED_BYTE, true);
                     const Screen small{melt.was.frame, 960, 540};
                     if (from == "lamp") lamp.draw(small, listener, music, 0);
+                    else if (from == "ridges") ridges.draw(small, listener, music, 0);
                     else if (from == "liquid") liquid.draw(small, listener, music.drop, last, 0);
                     else build.draw(small, music);
                 }
@@ -665,6 +672,7 @@ int main(int argc, char** argv) {
                 }
                 else if (what == "chill") music.chill = rest == "1";
                 else if (what == "visual") change(rest);
+                else if (what == "ridges") shape(rest);
                 else if (what == "height") lines = std::atof(rest.c_str());
                 else if (what == "cover") { auto p = split(rest, '\t'); read(p[0], p.size() > 1 ? p[1] : "", false, p.size() > 2 ? p[2] : ""); }
                 else if (what == "depth") read(wearing, rest, true, wearsThing);
@@ -696,12 +704,13 @@ int main(int argc, char** argv) {
             listener.open += ((heard ? 1 : 0) - listener.open) * near(real, heard ? 3 : 5);
             if (listener.open < 0.99) for (auto& v : sounds) v *= float(listener.open); // projectM listens to it as it is
             for (double* v : {&music.parts.bass, &music.parts.melody, &music.parts.hat}) *v *= listener.open;
+            ridges.hear(sounds);
             music.listen(sounds, listener);
             music.hear(listener, real);
             build.aside = overlay.aside();
             SDL_GL_GetDrawableSize(window, &w, &h);
             if (w <= 0 || h <= 0) { SDL_Delay(50); continue; }
-            int tall = lines > 0 ? int(lines) : std::min(h, visual == "liquid" ? sharpness.tall : visual == "milk" ? dairy.tall : visual == "lamp" ? wick.tall : 1080), broad = int(std::round(double(w) / h * tall));
+            int tall = lines > 0 ? int(lines) : std::min(h, visual == "liquid" ? sharpness.tall : visual == "milk" ? dairy.tall : visual == "lamp" ? wick.tall : visual == "ridges" ? range.tall : 1080), broad = int(std::round(double(w) / h * tall));
             const bool direct = tall == h && visual != "milk";
             if (!direct) canvas.size(broad, tall, GL_RGBA8, GL_UNSIGNED_BYTE, true);
             Screen to = direct ? Screen{0, w, h} : Screen{canvas.frame, broad, tall};
@@ -716,6 +725,7 @@ int main(int argc, char** argv) {
             if (resting) SDL_Delay(200);
             else if (visual == "milk" && milk.ready()) milk.draw(canvas, sounds, hz);
             else if (visual == "lamp") lamp.draw(to, listener, music, real);
+            else if (visual == "ridges") ridges.draw(to, listener, music, real);
             else if (visual == "liquid") liquid.draw(to, listener, music.drop, now, real * (music.gentle ? 0.45 : 1));
             else build.draw(to, music);
             if (!resting) {
@@ -740,6 +750,7 @@ int main(int argc, char** argv) {
                 costs.push_back(cost);
                 if (test.until) test.costs.push_back(cost);
                 if (visual == "build" && build.busy()) governor.saw(cost, 1000 / hz, build.count);
+                if (visual == "ridges" && lines <= 0) range.saw(cost, 1000 / hz, now);
                 if (visual == "lamp" && lines <= 0) wick.saw(cost, 1000 / hz, now);
                 if (visual == "milk" && lines <= 0) dairy.saw(cost, 1000 / hz, now);
                 if (visual == "liquid" && lines <= 0) sharpness.saw(cost, 1000 / hz, now);

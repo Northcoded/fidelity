@@ -587,6 +587,22 @@ class Buttons(unittest.TestCase):
         self.app.order("ring 1 2 3")
         self.assertEqual((len(heard), self.orders), (7, ["ring 1 2 3"]))
 
+    def test_ridges(self):
+        names = lambda: [r[1] for r in self.app.rows() if not r[0]]  # noqa: E731
+        self.assertNotIn("Look", names())
+        self.app.choose(next(v for v in native.VISUALS if v[2] == "ridges"))
+        self.assertIn("Look", names())
+        ridges = lambda: (self.app.refresh(), [o for o in self.orders if o.startswith("ridges")][-1])[1]  # noqa: E731
+        self.assertEqual(ridges(), "ridges\tlines 0")
+        look = next(r for r in self.app.rows() if r[1] == "Look")
+        look[4](1)
+        self.assertEqual(ridges(), "ridges\tink 0")
+        look[4](1)
+        self.app.record, self.app.sides = {"album": "x", "artist": "y", "title": "z"}, SimpleNamespace(read=lambda: ["B", False])
+        self.assertEqual(ridges(), "ridges\tlines 1")  # side B comes towards you
+        self.app.sides = SimpleNamespace(read=lambda: ["A", False])
+        self.assertEqual(ridges(), "ridges\tlines 0")
+
     def test_how_late_the_tv_is(self):
         self.app.ear.music = True
         self.app.clap()
