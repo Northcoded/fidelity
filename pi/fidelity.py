@@ -1235,6 +1235,15 @@ def status():
         say(f"Capture   {page['capture']} · {page.get('mic_health')}")
     if page.get("recognition_error"):
         say(f"Naming    {page['recognition_error']}")
+    elif playing := page.get("now_playing"):
+        say(f"Playing   {playing['artist']} — {playing['title']}" + ("" if playing.get("verified") else " (checking)"))
+        say(f"Album     {playing['album']}" + (f" · {playing['album_matches']} consecutive tracks matched" if playing.get("album_matches", 0) >= 2 else " · release not yet confirmed by sequence"))
+        if playing.get("started_at") is not None:
+            elapsed = max(0, int(time.time() - playing["started_at"]))
+            duration = playing.get("duration")
+            say(f"Position  {elapsed // 60}:{elapsed % 60:02}" + (f" / {int(duration) // 60}:{int(duration) % 60:02}" if duration else ""))
+        if after := playing.get("next"):
+            say(f"Next song {after['title']}" + ("" if playing.get("album_matches", 0) >= 2 else " (likely)"))
     elif page.get("song") or page.get("names"):
         say(f"Playing   {page.get('song') or page.get('names')}")
     used = page.get("remote_used")
