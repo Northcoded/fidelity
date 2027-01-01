@@ -155,6 +155,25 @@ class OnTheTV(unittest.TestCase):
             running.communicate(timeout=30)
             self.assertTrue((self.home / "tv").exists(), how)
 
+    def test_two_signals_at_once_stop_it_once(self):
+        both = (signal.SIGHUP, signal.SIGINT)
+        for number in both:
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+        app = SimpleNamespace(quit=False)
+        native.stop_once(app, both)
+        signal.pthread_sigmask(signal.SIG_BLOCK, both)
+        for number in both:
+            os.kill(os.getpid(), number)
+        cleaned = False
+        with self.assertRaises(SystemExit):
+            try:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, both)
+                time.sleep(1)
+            finally:
+                sum(range(1000))
+                cleaned = True
+        self.assertTrue(cleaned and app.quit)
+
     def test_a_tv_that_was_off_stays_off(self):
         (self.home / "tv").unlink()
         running = self.start("works")

@@ -1579,13 +1579,26 @@ def speed():
             pass
 
 
+def stop_once(app, numbers):
+    """The first signal ends the program. Any after it are ignored, also ones that came at the same moment: nothing may interrupt the cleaning up."""
+
+    def stop(*_):
+        for number in numbers:
+            signal.signal(number, signal.SIG_IGN)
+        app.quit = True
+        sys.exit(0)
+
+    for number in numbers:
+        signal.signal(number, stop)
+
+
 def serve():
     """As the TV's own service, started and watched over by pi/fidelity.py."""
     env = desktop()
     if not env:
         sys.exit("The TV's desktop isn't running yet.")
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     app = App(Path(os.environ.get("FIDELITY_NATIVE", HERE / "fidelity-native")), env)
+    stop_once(app, (signal.SIGTERM,))
     try:
         app.run()
         if app.gave_up:
@@ -1608,10 +1621,9 @@ def main():
     env = desktop() or (dict(os.environ) if "--any" in sys.argv else None)
     if not env:
         sys.exit("The TV's desktop isn't running, so there's nowhere to show it. Turn the TV on, restart the Pi, and try again.")
-    for number in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(number, lambda *_: sys.exit(0))  # so that the end below always happens
     was_on = systemctl("is-active", "--quiet", TV).returncode == 0 or os.environ.get("FIDELITY_WAS_ON") == "1"
     app, failed = App(Path(os.environ.get("FIDELITY_NATIVE", HERE / "fidelity-native")), env), None
+    stop_once(app, (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))  # so that the end below always happens
     try:
         if was_on:
             say("Taking the web version off the TV...")
