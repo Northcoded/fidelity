@@ -163,7 +163,7 @@ class OnTheTV(unittest.TestCase):
         native.stop_once(app, both)
         signal.pthread_sigmask(signal.SIG_BLOCK, both)
         for number in both:
-            os.kill(os.getpid(), number)
+            signal.pthread_kill(threading.get_ident(), number)  # to this thread: another would take it while it is held back here
         cleaned = False
         with self.assertRaises(SystemExit):
             try:
