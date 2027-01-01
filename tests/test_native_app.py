@@ -122,7 +122,8 @@ class OnTheTV(unittest.TestCase):
         orders = (self.home / "orders").read_text()
         self.assertIn(f"cover {self.art / 'new.jpg'}", orders)
         self.assertIn("card\t1\tCowboy Nudes\tGeese\t3D Country, 2023, Side A?", orders)
-        self.assertIn("sing\tLa la\tLater", orders)
+        self.assertIn("lyrics\t0\x1fLa la\t100\x1fLater", orders)
+        self.assertIn("sing\t1\t", orders)
         self.assertIn("visual\tlamp", orders)
         self.assertIn("details\t108 BPM", orders)
         stage = self.server.stages[-1]
@@ -199,17 +200,37 @@ class Buttons(unittest.TestCase):
         self.assertEqual(app.stat, {})
 
     def test_menu(self):
-        self.press("ok", "down", "ok", "down", "ok")  # Now playing, and its second row
+        self.press("ok", "down", "down", "ok")
         self.assertFalse(self.app.settings.get("lyrics"))
-        self.press("back", "back")
-        self.assertFalse(self.app.menu)
-        self.press("menu", "up", "ok", "down", "right")  # it remembers its section
-        self.assertEqual(self.app.choice("Motion"), "Gentle")
+        self.press("up", "up", "right")  # the visual, right away
+        self.assertEqual(self.app.visual[1], "Lava lamp")
+        self.press("up")
+        self.assertEqual(self.app.row, "Settings")
+        self.press("left")
+        self.assertEqual(self.app.page, "")
+        self.press("ok", "right")
+        self.assertEqual((self.app.page, self.app.choice("Motion")), ("Settings", "Gentle"))
         self.assertIn("gentle 1", self.orders)
         self.app.refresh()
-        self.assertTrue(any(o.startswith("menu\t1\t") and "\x1fMotion\x1fGentle\x1fstep\x1f0\x1f1" in o for o in self.orders))
+        self.assertTrue(any(o.startswith("menu\t1\tSettings\t") and "\x1fMotion\x1fGentle\x1fstep\x1f0\x1f1" in o for o in self.orders))
+        self.press("back")
+        self.assertEqual((self.app.menu, self.app.page, self.app.row), (True, "", "Settings"))
+        self.press("back")
+        self.assertFalse(self.app.menu)
         again = native.App(Path("none"), {})
         self.assertEqual((again.choice("Motion"), again.settings.get("lyrics")), ("Gentle", False))
+
+    def test_the_menu_is_short(self):
+        names = lambda page: [r[1] for r in self.app.rows() if r[0] == page]  # noqa: E731
+        self.assertEqual(names(""), ["Visual", "Pick for me", "Lyrics", "Info card", "Phone remote", "Settings"])
+        self.app.record = {"album": "3D Country", "artist": "Geese"}
+        self.app.follow = SimpleNamespace(album={"album": "3D Country", "id": 1}, song=None)
+        self.assertEqual(names(""), ["Visual", "Pick for me", "Lyrics", "Info card", "This record", "Phone remote", "Settings"])
+        self.press("menu", "down", "down", "down", "down", "ok")
+        self.assertEqual(self.app.page, "This record")
+        self.app.record = self.app.follow = None  # it stops while that's open
+        self.app.draw_menu()
+        self.assertEqual(self.app.page, "")
 
     def test_only_ok_presses_a_button(self):
         self.press("menu", "up", "ok", "up", "left", "right")
@@ -217,6 +238,21 @@ class Buttons(unittest.TestCase):
         self.assertFalse(self.app.quit)
         self.press("ok")
         self.assertTrue(self.app.quit)
+
+    def test_the_words_are_told_once_and_the_time_now_and_then(self):
+        at = [10.0]
+        self.app.follow = SimpleNamespace(position=lambda: at[0], album=None, song=None, state="")
+        self.app.lines, self.app.ear.music = [{"at": 1.5, "text": "La"}, {"at": 9, "text": ""}], True
+        for _ in range(5):
+            self.app.refresh()
+        self.assertEqual([o for o in self.orders if o.startswith("lyrics")], ["lyrics\t1.5\x1fLa\t9\x1f"])
+        self.assertEqual([o for o in self.orders if o.startswith("sing")], ["sing\t1\t10.0"])
+        at[0] = 40.0  # the needle moved
+        self.app.refresh()
+        self.assertEqual(self.orders[-1] if self.orders[-1].startswith("sing") else [o for o in self.orders if o.startswith("sing")][-1], "sing\t1\t40.0")
+        self.app.settings.set("lyrics", False)
+        self.app.refresh()
+        self.assertEqual([o for o in self.orders if o.startswith("sing")][-1][:6], "sing\t0")
 
     def test_asking_to_name_records(self):
         self.app.allowed, asked = None, []
@@ -341,6 +377,149 @@ class Buttons(unittest.TestCase):
         self.assertEqual(self.orders[-1], "known")
         self.app.flip_careful(1)
         self.assertEqual(self.orders[-1], "careful 0")
+
+    def playing(self):
+        """A record with two songs on it, that is named for sure."""
+        clock, jobs = [100.0], []
+        self.app.allowed = True
+        with patch.object(native, "ask", lambda *a, **k: {}):
+            self.app.start_naming()
+        f = self.app.follow
+        f.now, f.work = lambda: clock[0], lambda job, then: jobs.append(then)
+        self.app.work = lambda job, then=None: None
+        self.album = {"id": "7", "album": "Both", "artist": "Us", "genre": "Jazz", "cover": None, "tracks": [{"title": "One", "seconds": 200, "artist": "Us"}, {"title": "Two", "seconds": 180, "artist": "Us"}]}
+        self.app.ear.music = True
+        f.tick()
+        return f, clock
+
+    def test_it_learns_a_song_and_knows_it_the_next_time(self):
+        f, clock = self.playing()
+        one = {"title": "One", "artist": "Us", "provider_id": "11"}
+        f.album, clock[0] = self.album, 130.0
+        f.settle({"found": {**one, "offset": 20.0}, "at": 120.0, "end": 130.0}, None)
+        name = self.app.known.name(one)
+        self.assertEqual(self.orders[-1], f"learn\t{name}\t100.000\t100.000\t130.000")
+        # The next evening, with no internet: nobody is asked.
+        self.app = native.App(Path("none"), {})
+        self.app.write = self.orders.append
+        f, clock = self.playing()
+        f.identify = lambda s: self.fail("it asked")
+        clock[0] = 102.5
+        with patch.object(time, "monotonic", lambda: clock[0]):
+            self.app.handle("native", {"knows": name, "began": 60.0, "score": 40})
+            self.app.recall()
+            self.assertEqual((self.app.record["album"], f.song["title"], f.index, round(f.position(), 1)), ("Both", "One", 0, 42.5))
+            self.assertTrue(f.verified)
+            self.orders.clear()
+            for clock[0] in (150.0, 200.0, 249.0):  # as long as it's known, there's nothing to ask
+                self.app.handle("native", {"knows": name, "began": 60.05, "score": 40})
+                self.app.recall()
+                f.tick()
+            self.assertEqual([o for o in self.orders if o.startswith("learn")], [])
+            self.assertEqual(f.song["began"], 60.0)
+            f.recall(*self.app.known.of(name), [20.0, 60.4, 90.0])  # a song that repeats itself
+            self.assertAlmostEqual(f.song["began"], 60.4)
+            f.recall(*self.app.known.of(name), [90.0])
+            self.assertAlmostEqual(f.song["began"], 60.4)
+
+    def test_it_learns_the_end_when_the_next_song_follows_at_once(self):
+        f, clock = self.playing()
+        one, two = ({"title": t, "artist": "Us", "provider_id": n} for t, n in (("One", "11"), ("Two", "12")))
+        f.album, clock[0] = self.album, 270.0
+        f.settle({"found": {**one, "offset": 160.0}, "at": 260.0, "end": 270.0}, None)
+        clock[0], f.busy, self.app.ear.db = 301.5, True, -20
+        f.tick()
+        self.assertEqual(f.song["title"], "Two")
+        self.orders.clear()
+        clock[0] = 320.0
+        f.settle({"found": {**two, "offset": 10.0}, "at": 310.0, "end": 320.0}, None)
+        name = self.app.known.name
+        self.assertEqual([o for o in self.orders if o.startswith("learn")], [f"learn\t{name(two)}\t300.000\t300.000\t320.000", f"learn\t{name(one)}\t100.000\t270.000\t298.000"])
+
+    def test_another_album_is_remembered_too(self):
+        f, clock = self.playing()
+        one = {"title": "One", "artist": "Us", "provider_id": "11"}
+        self.app.known.learn(one, self.album, 100)
+        self.app.known.belongs(one, {**self.album, "id": "8", "album": "The Best Of"})
+        self.assertEqual(native.Known(self.app.known.folder).of(self.app.known.name(one))[1]["album"], "The Best Of")
+        self.assertEqual(list(self.app.known.albums), ["8"])
+
+    def test_the_oldest_songs_make_room(self):
+        known = self.app.known
+        known.folder.mkdir(parents=True, exist_ok=True)
+        with patch("known.room", lambda: 250):
+            for i in range(3):
+                song = {"title": str(i), "artist": "Us", "provider_id": str(i)}
+                gone = known.learn(song, self.album_of(i))
+                known.songs[known.name(song)]["last"] = i
+                (known.folder / (known.name(song) + ".prints")).write_bytes(b"0" * 100)
+            gone = known.learn(song, self.album_of(2))
+        self.assertEqual(gone, [known.name({"title": "0", "artist": "Us", "provider_id": "0"})])
+        self.assertEqual(set(known.albums), {"1", "2"})
+
+    @staticmethod
+    def album_of(i):
+        return {"id": str(i), "album": f"Album {i}", "artist": "Us", "tracks": []}
+
+    def test_it_picks_the_visual(self):
+        f, clock = self.playing()
+        f.album, self.app.record = self.album, dict(self.album)
+        f.song = {"title": "One", "artist": "Us", "began": 100}
+        self.app.settings.set("visual", "liquid")
+        self.app.suit()
+        self.assertEqual(self.app.visual[2], "build")  # first the cover
+        f.song = {"title": "Two", "artist": "Us", "began": 100}
+        self.app.suit()
+        self.assertEqual(self.app.visual[2], "lamp")  # jazz
+        self.app.choose(native.VISUALS[2])  # but someone knows better
+        f.song = {"title": "Three", "artist": "Us", "began": 100}
+        self.app.suit()
+        self.assertEqual(self.app.visual[2], "liquid")
+        self.app.settings.set("auto", False)
+        self.app.mine = False
+        self.app.suit()
+        self.assertEqual(self.app.visual[2], "liquid")
+        seen = [native.suits({"title": str(i), "artist": "Us"}, "Rock", 110, ("liquid",)) for i in range(40)]
+        self.assertNotIn("liquid", seen)
+        self.assertNotIn("milk", [native.suits({"title": str(i), "artist": "Us"}, "Dance", 128, (), ("milk",)) for i in range(40)])
+
+    def test_nobody_is_asked_when_the_tv_is_off(self):
+        ticks = []
+        self.app.follow = SimpleNamespace(tick=lambda: ticks.append(1), song=None, album=None, verified=None, position=lambda: None, state="")
+        self.app.ask_if_music = self.app.play_video = self.app.mind_audio = self.app.mind_the_picture = lambda *a: None
+        self.app.recall = lambda: None
+        self.app.dark_since = time.monotonic() - 60
+        self.app.tick()
+        self.assertEqual(ticks, [])
+        self.app.settings.set("history", True)  # but plays are counted without a picture, too
+        self.app.tick()
+        self.assertEqual(ticks, [1])
+
+    def test_orders_for_the_ears_dont_go_to_the_picture(self):
+        heard = []
+        self.app.audio_writer = SimpleNamespace(send=heard.append)
+        for order in ("known", "songs /x", "learn\ta\t1\t2\t3", "forget\ta", "claps 1", "careful 0", "mic"):
+            self.app.order(order)
+        self.app.order("ring 1 2 3")
+        self.assertEqual((len(heard), self.orders), (7, ["ring 1 2 3"]))
+
+    def test_how_late_the_tv_is(self):
+        self.app.ear.music = True
+        self.app.clap()
+        self.assertFalse(self.app.clapping)
+        self.app.ear.music = False
+        self.app.clap()
+        self.assertEqual((self.app.clapping, self.orders[-1]), (True, "claps 1"))
+        self.app.handle("native", {"claps": True, "delay": 118, "spread": 12})
+        self.assertIn("delay 118", self.orders)
+        self.assertFalse(self.app.clapping)
+        self.app.move_delay(1)
+        self.assertEqual(self.orders[-1], "delay 128")
+        self.app.clap()
+        self.press("back")
+        self.assertEqual((self.app.clapping, self.orders[-1]), (False, "claps 0"))
+        self.app.handle("native", {"claps": False, "delay": 0, "spread": 100})  # too late to matter
+        self.assertEqual(self.app.settings.get("delay"), 128)
 
     def test_the_end_of_a_side(self):
         song = {"title": "Two", "artist": "A", "seconds": 200}

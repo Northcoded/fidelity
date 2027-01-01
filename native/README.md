@@ -31,10 +31,23 @@ changes to `src/` have to be built by GitHub.
   begin, a beat, and few gaps, and is usually sure in about three seconds. Bells, alarms, some vacuum
   cleaners and a TV with music on can still fool it. Clips only go to Shazam once it's sure, or at most once in ten minutes if it can't decide, for
   drums alone for example. *Only move to music*
-  under Listening turns it off. ([`src/sure.h`](src/sure.h))
+  under Settings turns it off. ([`src/sure.h`](src/sure.h))
 - **An evening.** The needle goes down, and what was there turns to dust. The dust gathers until the record has a name, and becomes
   its cover. Between songs the picture calms down. When a side ends it says which one is next, and after the last one the
   cover blows away. Going to another visual, the old one melts or crumbles. ([`src/melt.h`](src/melt.h))
+- **It knows your records.** While a record plays that was named for sure, it learns what its songs sound like. The next time it
+  names them by itself, in two or three seconds and without the internet, and knows the place in the song too. Shazam is only
+  asked about what it doesn't know yet. What it keeps are numbers, pairs of notes and the time between them, and no sound: about
+  130 KB a song, in `state/known`, and at most 120 MB. *Know my records* under Settings turns it off.
+  ([`src/recall.h`](src/recall.h), [`known.py`](known.py))
+- **Pick for me.** A record begins with its cover, and after that every song gets a visual that suits it, by its kind of music and
+  how fast it is. One you choose yourself stays until the record is over. ([`suits.py`](suits.py))
+- **TV timing.** A TV is late, and nobody knows how much. *Set timing by clapping* shows a ring that closes; you clap along, and the
+  microphone hears how late that is. Lyrics, beats and videos then come that much sooner, and so do drums, when they're regular
+  enough to be told in advance. ([`src/clap.h`](src/clap.h))
+- **Lyrics.** They roll by in time, and the light runs over each line as it begins. The cover moves over to make room for them, and
+  comes back when nobody sings for a while. Three dots count down a pause. LRCLIB times whole lines and not words, so that's
+  how exact it is. ([`src/overlay.h`](src/overlay.h))
 - **Drops.** When the bass goes missing and the rest carries on, the cover rises and strains; when it comes back, the cover
   bursts. *React to drops* in the menu turns it off. ([`src/drop.h`](src/drop.h), after Pulsr)
 - **The lava lamp** has the cover's own colours. The bass warms the pool, the kick lights the bulb, and before a drop the wax

@@ -55,6 +55,7 @@ struct Music {
         drop.hear(sound.data(), sound.size(), 48000, l.heard(), chill);
         if (drop.landed) song.surge = 1;
     }
+    double lead = 0; // how late the TV is, in seconds: what can be known in advance is shown that much sooner
     // real is the time since the last picture. Leaves the time in our own beats in dt.
     void hear(const Listener& l, double real) {
         dt = std::min(0.05, real) * tempo(l) * (gentle ? 0.45 : 1);
@@ -65,6 +66,7 @@ struct Music {
         hush += ((on || !been ? 0 : 1) - hush) * near(real, on ? 3 : 0.6);
         dt *= 1 - 0.75 * hush;
         Envelope e = l.env(0);
+        e.kick = told = ahead(l, e.kick, real);
         song.hear(l, real);
         double all = 0.45 + 0.85 * song.lift;
         voiceAt += (e.horn - voiceAt) * near(real, 0.12);
@@ -85,7 +87,7 @@ struct Music {
             for (auto& w : wave) w = uint8_t(w * 0.5);
         }
         clock += dt;
-        double phase = gentle ? -1 : l.phase(); // lean towards the record's own beat, never jump
+        double phase = gentle || l.phase() < 0 ? -1 : std::fmod(l.phase() + lead * l.hz / l.period, 1); // lean towards the record's own beat, never jump
         if (phase >= 0) {
             double off = std::fmod(std::fmod(clock / BEAT - phase, 1) + 1.5, 1) - 0.5;
             clock = std::max(0.0, clock - off * BEAT * near(real, 1.5));
@@ -96,8 +98,27 @@ struct Music {
 
     bool playing = true;
     double hush = 0; // 1 when it has been quiet for a while
+    double told = 0, trust = 0; // the drum as it is shown; and how well the next drum can be told
 private:
     bool been = false;
+    // Two beats of drums, as they usually go. If that has been right lately, the TV can be told a drum before it's struck.
+    std::array<double, 64> usual{};
+    double was = -1, wrong = 1, behind = 0;
+    bool odd = false;
+    double ahead(const Listener& l, double kick, double real) {
+        const double p = l.phase();
+        if (lead < 0.02 || p < 0 || !l.heard()) return wrong = 1, behind = 0, was = -1, trust = 0, kick;
+        if (was >= 0 && std::fabs(p - was) > 0.6) odd = !odd; // the next beat, or back to the last one
+        was = p;
+        auto bin = [&](double beat) { return size_t(std::fmod(beat, 2) * 32) % 64; };
+        double& now = usual[bin(p + odd)];
+        wrong += (std::fabs(now - kick) - wrong) * near(real, 0.5);
+        now += (kick - now) * near(real, 9);
+        behind += (std::fabs(l.env(lead).kick - kick) - behind) * near(real, 0.5);
+        trust = clamp((behind - wrong) / (0.3 * behind + 0.01)); // only if that's closer than being late
+        const double next = usual[bin(p + odd + lead * l.hz / l.period)];
+        return kick + (next - kick) * trust;
+    }
     double voiceAt = 0.4;
     static double drum(double k) { return between(k, 0.42, 0.95); }
     static double tempo(const Listener& l) {

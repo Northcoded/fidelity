@@ -45,7 +45,7 @@ class RideOrDie(unittest.TestCase):
         base = self.home / ".local/share/fidelity"
         self.state, self.run_, self.releases, self.current = base / "state", self.home / "run", base / "releases", base / "current"
         self.state.mkdir(parents=True)
-        (self.state / "native.json").write_text(json.dumps({"depth": False, "visual": "lavalamp"}))
+        (self.state / "native.json").write_text(json.dumps({"depth": False, "auto": False, "visual": "lavalamp"}))
         for name in ("old", "new"):
             self.release(name)
         self.current.symlink_to("releases/new")
@@ -67,7 +67,7 @@ class RideOrDie(unittest.TestCase):
     def release(self, name):
         folder = self.releases / name
         (folder / "native").mkdir(parents=True)
-        for file in ("app.py", "depth.py", "follow.py", "object.py", "objects.py", "qr.py"):
+        for file in ("app.py", "depth.py", "follow.py", "known.py", "object.py", "objects.py", "qr.py", "suits.py"):
             shutil.copy(ROOT / "native" / file, folder / "native")
         (folder / "native/fidelity-native").write_text(DRAWING.replace("{python}", sys.executable))
         (folder / "native/fidelity-native").chmod(0o755)

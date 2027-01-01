@@ -18,11 +18,11 @@ curl -fsSL https://raw.githubusercontent.com/Northcoded/fidelity/main/pi/install
 
 It starts with the Pi and keeps itself up to date. If the TV is off, it waits for it. A new version comes on when the record ends, and the last one that worked comes back if it doesn't.
 
-**Listening keeps going if the picture crashes.** Native Fidelity runs its microphone, music classifier and private rolling clip buffer in a separate headless process. The renderer gets nonblocking, short-lived audio packets; it can be killed or replaced without interrupting recognition or losing the captured clip. No new audio files are written. The supervisor restarts a failed microphone independently. The listening session still ends if the entire service or Pi is restarted.
+**Listening keeps going if the picture crashes.** Native Fidelity runs its microphone, music classifier, song memory and private rolling clip buffer in a separate headless process. The renderer gets nonblocking, short-lived audio packets; it can be killed or replaced without interrupting recognition or losing the captured clip. No new audio files are written. The supervisor restarts a failed microphone independently. The listening session still ends if the entire service or Pi is restarted.
 
-**Native frame diagnostics.** Run `~/.local/bin/fidelity status` for recent frame p95/p99/max, refresh misses, CPU submission, swap waits and GPU timer samples when supported by the driver. `~/.local/bin/fidelity speed` keeps up to 600 one-second windows, including the visual/preset, menu state, and transition/preset-load time. GPU measurements are asynchronous and unavailable (not zero) when the timer extension is missing or disjoint. The old sampled, synchronized render cost is still used for adaptive resolution. The visual transition reuses the previous composited scene without text rather than rendering the outgoing scene a second time.
+**Native frame diagnostics.** Run `~/.local/bin/fidelity status` for recent frame p95/p99/max, refresh misses, CPU submission, swap waits and GPU timer samples when supported by the driver. `~/.local/bin/fidelity speed` keeps up to 600 one-second windows, including the visual/preset, menu state, and transition/preset-load time. GPU measurements are asynchronous and unavailable (not zero) when the timer extension is missing or disjoint. The old sampled, synchronized render cost is still used for adaptive resolution. A change of visual reuses the last picture when it is still there, and draws it once more when it isn’t.
 
-**HDMI startup.** Run `~/.local/bin/fidelity hdmi` for connector status, enabled state, EDID size, advertised modes and any boot-level `video=` override. Native capture starts even without a TV. The renderer waits for HDMI modes (with a bounded grace period), selects the KMS card associated with the connected HDMI port and prefers a supported mode up to 1080p60. A disconnect does not stop listening, and a returning TV starts a new renderer. The existing watchdog still handles a display that never recovers. A software frame report cannot prove the TV has received a picture; verify cold boot and reboot with the actual TV, without replugging its HDMI cable. No boot configuration is changed automatically.
+**HDMI startup.** Run `~/.local/bin/fidelity hdmi` for connector status, enabled state, EDID size, advertised modes and any boot-level `video=` override. Native capture starts even without a TV, but while the TV is disconnected no clips go to Shazam, unless Listening history is on. The renderer waits for HDMI modes (with a bounded grace period), selects the KMS card associated with the connected HDMI port and prefers a supported mode up to 1080p60. A disconnect does not stop listening, and a returning TV starts a new renderer. The existing watchdog still handles a display that never recovers. A software frame report cannot prove the TV has received a picture; verify cold boot and reboot with the actual TV, without replugging its HDMI cable. No boot configuration is changed automatically.
 
 **Only Fidelity, without the desktop.** Once it shows on the TV, this makes the Pi start straight into it, faster and with nothing else on the screen:
 
@@ -42,9 +42,9 @@ Covers are found for you. To use your own instead, put them in `~/fidelity-cover
 | Left, Right | Change the visual |
 | Up, Down, OK | Open the menu: album, lyrics, details and more |
 | Blue or subtitle button, or L on a keyboard | Lyrics on or off |
-| Back | Return to sections, then close the menu |
+| Back | Return to the menu, then close it |
 
-Settings are grouped into **Visuals**, **Now playing**, **Listening** and **System**. Use Up or Down to choose a section and OK to enter it. Use Left or Right to change a setting. Menu closes the panel immediately. The panel closes after 30 seconds without input.
+The menu has what you change most: the visual, lyrics and the info card. **This record** has its album and side, and **Settings** has the rest. Use Up or Down to choose, Left or Right to change, and OK to open. Menu closes the panel immediately. The panel closes after 30 seconds without input.
 
 **Themes** give each kind of music its own lettering, pace and choice of visuals: jazz, soul, rock, electronic, hip-hop and acoustic. Fidelity picks one from the record, or you can choose in the menu. The colours always come from the cover.
 
@@ -88,7 +88,7 @@ Run `~/.local/bin/fidelity doctor` during playback. It samples process CPU for o
 
 Frame times cover the last 180 sampled drawing intervals across visuals. Remote timing starts when Chromium receives the HDMI-CEC event and ends at its next animation callback. It excludes TV transmission, server transport and final screen presentation. The TV refreshes the report every ten seconds.
 
-Microphone capture uses AudioWorklet when available, with a ScriptProcessor fallback. The browser discards interrupted recognition clips and retries stalled, disconnected or persistently muted streams. A very low level for 30 seconds can also mean a quiet room. If a record is playing, use **Listening → Reconnect microphone** to reopen capture. This leaves system audio services alone.
+Microphone capture uses AudioWorklet when available, with a ScriptProcessor fallback. The browser discards interrupted recognition clips and retries stalled, disconnected or persistently muted streams. A very low level for 30 seconds can also mean a quiet room. If a record is playing, use **Settings → Reconnect microphone** to reopen capture. This leaves system audio services alone.
 
 ### Daily performance history
 

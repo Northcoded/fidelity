@@ -72,6 +72,11 @@ try:
     assert all(k in stats for k in ("frame_p95", "frame_p99", "frame_max", "gpu_p95", "swap_p95", "command_max", "missed")), stats
     time.sleep(4)
     clip(ear, heard, "before")
+    send(ear, "claps 1")  # the ring is the picture's, and the claps are the microphone's
+    ring = wait(heard, lambda r: "ring" in r)
+    send(draw, f"ring {ring['ring']} {ring['count']} {ring['of']}")
+    send(ear, "claps 0")
+    send(draw, "ring ")
     send(draw, "visual liquid")
     transition = wait(pictures, lambda r: r.get("transitions", 0) == 1)
     assert transition["visual"] == "liquid", transition

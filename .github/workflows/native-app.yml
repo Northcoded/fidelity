@@ -78,6 +78,8 @@ jobs:
           g++ -std=c++17 -O2 -Wall -Wextra -Werror native/tests/audio_link.cpp -o /tmp/audio-link-test
           /tmp/audio-link-test
           python3 native/tests/processes.py native/out/fidelity-native
+          python3 native/tests/recall.py native/out/fidelity-native
+          python3 native/tests/claps.py native/out/fidelity-native
           native/out/fidelity-native --wav /tmp/sound.wav --visual lamp --size 320x180 --frames 60 | grep '"error":0'
           node native/tests/follow.mjs
           native/out/fidelity-native --wav /tmp/sound.wav --visual milk --preset "native/presets/Sea Glass.milk" --size 320x180 --frames 60 | tee milk
@@ -85,7 +87,7 @@ jobs:
       - name: Pack
         run: |
           mkdir pack
-          cp -r native/out/fidelity-native native/app.py native/follow.py native/qr.py native/depth.py native/object.py native/objects.py native/presets native/out/libprojectM-4.so.4 native/fonts native/NOTICES.txt pack/
+          cp -r native/out/fidelity-native native/app.py native/follow.py native/known.py native/suits.py native/qr.py native/depth.py native/object.py native/objects.py native/presets native/out/libprojectM-4.so.4 native/fonts native/NOTICES.txt pack/
           cp /tmp/projectm/LICENSE.txt pack/projectM-LICENSE.txt
           echo "$GITHUB_SHA" > pack/VERSION
           tar -czf fidelity-native-arm64.tar.gz -C pack .

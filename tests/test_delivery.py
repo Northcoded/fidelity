@@ -336,7 +336,7 @@ class NativePi(PretendPi):
         native = self.github / "native"
         if not native.exists():
             native.mkdir()
-            for name in ("app.py", "depth.py", "follow.py", "object.py", "objects.py", "qr.py"):
+            for name in ("app.py", "depth.py", "follow.py", "known.py", "object.py", "objects.py", "qr.py", "suits.py"):
                 shutil.copy(ROOT / "native" / name, native)
         return super().release(**files)
 

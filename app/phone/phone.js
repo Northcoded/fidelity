@@ -9,8 +9,6 @@ try {
 
 let power = false;
 let stage = null, // what's on the TV; null when it isn't showing Fidelity
-  tab = "visuals",
-  choosing = false, // the list of other albums is open
   problem = key ? "Looking for the TV" : "scan";
 
 const headers = { "X-Fidelity-Key": key };
@@ -52,132 +50,104 @@ function arrow(way) {
 }
 
 // Covers need the key, which an <img> can't send.
-const covers = new Map();
+const covers = new Map(),
+  have = new Map(); // these are here already, so they don't blink
 function cover(address) {
   const image = el("img", { alt: "" });
-  if (!address) return image;
   if (/^https:/.test(address)) return ((image.src = address), image);
+  if (have.has(address)) return ((image.src = have.get(address)), image);
   if (!covers.has(address))
     covers.set(
       address,
       fetch(address, { headers })
         .then((r) => (r.ok ? r.blob() : Promise.reject()))
         .then((b) => URL.createObjectURL(b))
+        .then((src) => (have.set(address, src), src))
         .catch(() => (covers.delete(address), "")),
     );
   covers.get(address).then((src) => (src ? (image.src = src) : image.remove()));
   return image;
 }
 
-function header() {
+// What you press shows at once. If the TV doesn't agree in a moment, it goes back.
+let before = null;
+function already(change, what) {
+  before ??= structuredClone(stage);
+  change();
+  draw();
+  send(what);
+  const mine = before;
+  setTimeout(() => before === mine && ((stage = before), (before = null), draw()), 3000);
+}
+
+function hero() {
   const r = stage.record;
-  if (!r)
-    return el(
-      "div",
-      { class: "record" },
-      el("div", {}, el("h1", {}, stage.music ? "Listening" : "Waiting for the needle"), el("p", {}, "Fidelity")),
-    );
+  if (!r) return el("header", { class: "quiet" }, el("h1", {}, stage.music ? "Listening" : "Waiting for the needle"));
   return el(
-    "div",
-    { class: "record" },
-    r.cover && cover(r.cover),
-    el(
-      "div",
-      {},
-      el("h1", {}, r.title),
-      el("p", { class: "artist" }, r.artist),
-      r.album !== r.title && el("p", { class: "album" }, [r.album, r.year].filter(Boolean).join(", ")),
-    ),
+    "header",
+    {},
+    r.cover && el("div", { class: "cover" }, cover(r.cover)),
+    el("h1", {}, r.title),
+    el("p", { class: "artist" }, r.artist),
+    el("p", {}, [r.album !== r.title && r.album, r.year, stage.side].filter(Boolean).join(", ")),
   );
 }
 
-function row({ name, value, on }) {
+function row(r) {
+  const { name, value, on } = r;
   if (typeof on === "boolean")
     return el(
       "button",
-      {
-        class: "row",
-        type: "button",
-        role: "switch",
-        "aria-checked": on,
-        onclick: () => send({ do: "row", name, by: 1 }),
-      },
+      { class: "row", type: "button", role: "switch", "aria-checked": on, onclick: () => already(() => (r.on = !on), { do: "row", name, by: 1 }) }, // prettier-ignore
       el("span", {}, name),
       el("span", { class: "switch" }),
     );
+  if (value == null) return button(name, () => send({ do: "row", name, by: 1 }), "row");
   const step = (by, way, label) =>
     button(arrow(way), () => send({ do: "row", name, by }), "", { "aria-label": `${label} ${name.toLowerCase()}` });
   return el(
     "div",
     { class: "row" },
     el("span", {}, name),
-    el("span", { class: "step" }, step(-1, "left", "Previous"), el("b", {}, value ?? ""), step(1, "right", "Next")),
+    el("span", { class: "step" }, step(-1, "left", "Previous"), el("b", {}, value), step(1, "right", "Next")),
   );
 }
+const MAIN = ["Set", "Lyrics"]; // the web version doesn't say what belongs together
+const group = (r) => r.group ?? (MAIN.includes(r.name) ? "" : "Settings");
+const rows = (which) => stage.rows.filter((r) => group(r) === which).map(row);
 
-function describe({fps, height, playing}) {
-  return [fps + " fps", height + "p", fps < 25 ? "Slow" : "", playing ? "" : "Quiet"].filter(Boolean).join(" · ");
-}
 function visuals() {
-  // Which set of visuals comes first: it decides what the pictures below it are.
-  const set = stage.rows.find((r) => r.name === "Set"),
-    // And lyrics are what gets switched most, so they're up here too.
-    lyrics = stage.rows.find((r) => r.name === "Lyrics");
-  return [
-    stage.diagnostics && el("p", {}, stage.diagnostics),
-    lyrics && row(lyrics),
-    set && row(set),
-    el(
-      "div",
-      { class: "visuals" },
-      ...stage.visuals.map(({ id, name }) =>
-        el(
-          "button",
-          { type: "button", "aria-pressed": id === stage.visual, onclick: () => send({ do: "scene", id }) },
-          el("img", { src: `/phone/${id}.${["amplifier","scope","liquid-light","interference"].includes(id) ? "svg" : "jpg"}`, alt: "" }),
-          el("span", {}, name),
-          stage.timings?.[id] && el("small", {}, describe(stage.timings[id])),
-        ),
+  const drawn = ["amplifier", "scope", "liquid-light", "interference"];
+  return el(
+    "div",
+    { class: stage.visuals.length > 4 ? "visuals many" : "visuals" },
+    ...stage.visuals.map(({ id, name }) =>
+      el(
+        "button",
+        { type: "button", "aria-pressed": id === stage.visual, onclick: () => already(() => (stage.visual = id), { do: "scene", id }) }, // prettier-ignore
+        // This one is your cover, so that's what it looks like.
+        id === "living-build" && stage.record?.cover
+          ? cover(stage.record.cover)
+          : el("img", { src: `/phone/${id}.${drawn.includes(id) ? "svg" : "jpg"}`, alt: "" }),
+        el("span", {}, name),
       ),
     ),
-    stage.named &&
-      button("Wrong album?", () => {
-        choosing = true;
-        send({ do: "albums" });
-        draw();
-      }),
-    el("div", {}, ...stage.rows.filter((r) => r !== set && r !== lyrics).map(row)),
-    el("p", {}, el("a", {href:"https://www.geisswerks.com/cantrip/",target:"_blank",rel:"noopener noreferrer"},
-      "Cantrip technology preview (desktop browser)")),
-  ];
+  );
 }
 
 function albums() {
   const found = stage.albums;
-  const close = () => ((choosing = false), draw());
   return [
-    el("h1", {}, "Which album is it?"),
     !found && el("p", {}, "Looking for albums with this song"),
     found?.list.length === 0 && el("p", {}, "No others found."),
-    found &&
+    ...(found?.list ?? []).map((a) =>
       el(
-        "div",
-        {},
-        ...found.list.map((a) =>
-          el(
-            "button",
-            {
-              class: "choice",
-              type: "button",
-              "aria-pressed": a.id === found.here,
-              onclick: () => (send({ do: "album", id: a.id }), close()),
-            },
-            a.picture && cover(a.picture),
-            el("span", {}, a.album, el("small", {}, a.year || "")),
-          ),
-        ),
+        "button",
+        { class: "choice", type: "button", "aria-pressed": a.id === found.here, onclick: () => (send({ do: "album", id: a.id }), open(null)) }, // prettier-ignore
+        a.picture && cover(a.picture),
+        el("span", {}, a.album, el("small", {}, a.year || "")),
       ),
-    button("Back", close),
+    ),
   ];
 }
 
@@ -196,6 +166,43 @@ function pad() {
     el("div", { class: "pair" }, press("back", "Back", "", "wide"), press("menu", "Menu", "", "wide")),
   ];
 }
+
+function settings() {
+  const stop = (action, label) =>
+    button(label, () => {
+      if (confirm(label + "? This stops the entire Pi.")) send({ do: "power", action, confirm: true });
+    });
+  return [
+    ...rows("Settings"),
+    stage.diagnostics && el("p", {}, stage.diagnostics),
+    power && el("div", { class: "pair" }, stop("reboot", "Restart Pi"), stop("poweroff", "Shut down Pi")),
+  ];
+}
+
+// ---------- what slides up from below
+
+const SHEETS = { pad: ["TV buttons", pad], settings: ["Settings", settings], albums: ["Which album is it?", albums] };
+let sheet = null,
+  fresh = false; // only slides when it opens, not each time something in it changes
+function open(which) {
+  [sheet, fresh] = [which, true];
+  if (which === "albums") send({ do: "albums" });
+  draw();
+}
+function drawSheet() {
+  const [title, inside] = SHEETS[sheet];
+  return el(
+    "div",
+    { class: fresh ? "over fresh" : "over", onclick: (e) => e.target === e.currentTarget && open(null) },
+    el(
+      "section",
+      { role: "dialog", "aria-modal": true, "aria-label": title },
+      el("div", { class: "title" }, el("h2", {}, title), button("Done", () => open(null), "done")),
+      el("div", { class: "inside" }, ...inside().filter(Boolean)),
+    ),
+  );
+}
+addEventListener("keydown", (e) => e.key === "Escape" && sheet && open(null));
 
 function page() {
   if (problem === "scan")
@@ -219,17 +226,8 @@ function page() {
         ),
       ),
     ];
-  if (choosing && stage.named) return albums();
-  const tabs = el(
-    "div",
-    { class: "tabs" },
-    ...[
-      ["visuals", "Visuals"],
-      ["pad", "TV remote"],
-    ].map(([id, name]) => button(name, () => ((tab = id), draw()), "", { "aria-pressed": tab === id })),
-  );
   return [
-    header(),
+    hero(),
     stage.asking &&
       el(
         "div",
@@ -242,16 +240,16 @@ function page() {
           button("No", () => send({ do: "names", allowed: false })),
         ),
       ),
-    tabs,
-    ...(tab === "visuals" ? visuals() : pad()),
-    power && tab === "pad" && el("div", { class: "pair" },
-      ...["reboot", "poweroff"].map(action => {
-        const label = action === "reboot" ? "Restart Pi" : "Shut down Pi";
-        return button(label, () => {
-          if (confirm(label + "? This stops the entire Pi.")) send({ do: "power", action, confirm: true });
-        });
-      })),
-
+    visuals(),
+    el(
+      "div",
+      { class: "rows" },
+      ...rows(""),
+      ...rows("This record"),
+      stage.named && button("Wrong album?", () => open("albums"), "row"),
+    ),
+    el("nav", {}, button("TV buttons", () => open("pad")), button("Settings", () => open("settings"))),
+    sheet && drawSheet(),
   ];
 }
 
@@ -259,7 +257,19 @@ function draw() {
   const root = document.documentElement.style;
   if (stage?.accent) root.setProperty("--accent", stage.accent);
   if (stage?.card) root.setProperty("--card", stage.card);
+  if (!stage || stage.screen || (sheet === "albums" && !stage.named)) sheet = null;
+  // Everything is drawn again, so remember where you were.
+  const at = () => [...app.querySelectorAll("button")],
+    was = at().indexOf(document.activeElement),
+    many = at().length,
+    down = app.querySelector(".inside")?.scrollTop ?? 0;
   app.replaceChildren(...page().filter(Boolean));
+  document.body.classList.toggle("held", Boolean(sheet));
+  if (!fresh && was >= 0 && at().length === many) at()[was].focus({ preventScroll: true });
+  if (fresh && sheet) app.querySelector(".done").focus({ preventScroll: true });
+  const inside = app.querySelector(".inside");
+  if (inside && !fresh) inside.scrollTop = down;
+  fresh = false;
 }
 
 // ---------- keeping up with the TV
@@ -274,6 +284,7 @@ async function watch() {
         const seen = await reply.json(),
           same = seen.power === power && seen.count === count && Boolean(seen.stage) === Boolean(stage);
         ({ count, stage, power } = seen);
+        before = null;
         problem = "";
         if (same) continue;
       }
@@ -281,7 +292,6 @@ async function watch() {
       [stage, count, problem] = [null, -1, "Can’t reach Fidelity"];
       await new Promise((r) => setTimeout(r, 2000));
     }
-    if (!stage) choosing = false;
     draw();
   }
 }
