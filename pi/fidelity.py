@@ -4,6 +4,7 @@
   fidelity speed        how fast each visual draws, including frame stalls and GPU timing
   fidelity hdmi         connector, EDID, modes and KMS startup diagnostics
   fidelity objects      3D objects from your covers (setup <your Discogs name> to begin)
+  fidelity cec          what the TV says about itself over the cable (cec test: switches it off and on)
   fidelity doctor       sample CPU, display, capture and Pi health
   fidelity status       what is running, and how well
   fidelity update       check for a new version now
@@ -464,6 +465,46 @@ def hdmi_report():
     if alive.get("time"):
         say(f"Renderer: {'waiting for a picture' if alive.get('waiting_display') else 'reported frames'}; report age {max(0, time.time() - alive['time']):.0f}s")
     say("A successful render report does not prove the TV has locked to the HDMI signal.")
+
+
+def cec():
+    """What the TV answers to, over HDMI-CEC. With test it's switched off and on again."""
+    def tell(what, force=False):
+        request = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/tv", data=json.dumps({"do": what, "force": force}).encode())
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as reply:
+            return json.load(reply)
+
+    def until(seconds, good):
+        end = time.time() + seconds
+        while time.time() < end:
+            time.sleep(1)
+            if good(now := tell("status")):
+                return now
+        return None
+    try:
+        tell("look")
+        time.sleep(3)
+        now = tell("status")
+    except (OSError, ValueError) as problem:
+        sys.exit(f"Fidelity's server doesn't answer: {problem}")
+    say(f"Connection   {now.get('state')}")
+    if now.get("state") != "connected":
+        return say("Turn on HDMI-CEC in the TV's settings. TCL calls it T-Link, CEC, or Control other devices. Tick everything in there.")
+    say(f"TV           {now.get('name') or 'does not say its name'}{', CEC ' + now['version'] if now.get('version') else ''}{', maker ' + now['maker'] if now.get('maker') else ''}")
+    say(f"Power        {now.get('power') or 'does not say'}")
+    used = now.get("pressed")
+    say(f"Its remote   {f'last button {int((time.time() - used) / 60)} min ago' if used else 'no buttons heard yet'}")
+    if "test" not in sys.argv[2:]:
+        return say("To see whether it can be switched off and on:  fidelity cec test")
+    say("Switching the TV off.")
+    tell("off", True)
+    off = until(25, lambda s: s.get("power") == "off" or s.get("state") != "connected")
+    say("Off          " + ("yes" if off else "it didn't say so"))
+    time.sleep(12)  # falling asleep takes a while, and waking it halfway says nothing
+    say("Switching it on.")
+    tell("on", not off)
+    on = until(35, lambda s: s.get("power") == "on" and s.get("answer") == "woke")
+    say("On           " + ("yes" if on else f"no ({tell('status').get('answer')}). In the TV's settings, look for 1-touch play or auto power on under CEC."))
 
 
 def dark():
@@ -1232,6 +1273,8 @@ def main():
         os.execv(sys.executable, [sys.executable, str(CURRENT / "native/objects.py"), *sys.argv[2:]])
     if command == "doctor":
         return doctor()
+    if command == "cec":
+        return cec()
     if command == "hdmi":
         return hdmi_report()
     if command == "status":
