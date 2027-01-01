@@ -34,6 +34,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <execinfo.h>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -48,6 +49,16 @@
 using Clock = std::chrono::steady_clock;
 static double seconds() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
 static volatile std::sig_atomic_t stopping = 0;
+
+// If it ever crashes, it says where: the names of the libraries it was in are often enough.
+static void crashed(int which) {
+    void* at[40];
+    const char line[] = "Crashed here:\n";
+    (void)!write(2, line, sizeof line - 1);
+    backtrace_symbols_fd(at, backtrace(at, 40), 2);
+    std::signal(which, SIG_DFL);
+    raise(which);
+}
 
 static std::string quote(const std::string& s) {
     std::string o = "\"";
@@ -327,6 +338,9 @@ int main(int argc, char** argv) {
         o[a.substr(2)] = i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) ? argv[++i] : "1";
     }
     auto number = [&](const char* n, double usual) { return o.count(n) ? std::atof(o[n].c_str()) : usual; };
+    void* warm[1];
+    backtrace(warm, 1); // the first time, it has to load something, and that can't be done while crashing
+    for (int s : {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE}) std::signal(s, crashed);
     try {
         Listener listener(48000);
         if (o.count("room")) listener.floor = number("room", -55);

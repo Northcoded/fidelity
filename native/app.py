@@ -11,6 +11,7 @@ through Fidelity's own server, the same one the web version uses. The normal Fid
 it ends.
 """
 import base64
+import collections
 import json
 import os
 import queue
@@ -313,6 +314,7 @@ class App:
         self.program, self.env = program, env
         self.settings, self.ear, self.inbox, self.quit, self.gave_up = Settings(STATE / "native.json"), Ear(), queue.Queue(), False, False
         self.process, self.crashes, self.sent = None, [], {}
+        self.step, self.last_words, self.milk_since = "", collections.deque(maxlen=60), None
         self.writer = self.audio = self.audio_writer = self.audio_rx = self.audio_tx = None
         self.audio_at = self.audio_retry = self.render_retry = 0
         self.hdmi_wait, self.hdmi_at, self.ports = None, 0, []
@@ -437,14 +439,16 @@ class App:
             except BlockingIOError:
                 break
         try:
-            self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
                                             env=drawing_env(self.env, hdmi_ports()), pass_fds=(fd,))
         except OSError as error:
             say(f"Drawing program: {error}")
             self.render_retry = time.monotonic() + 5
             return
         self.writer = Writer(self.process)
+        self.step, self.last_words, self.milk_since = "", collections.deque(maxlen=60), None
         threading.Thread(target=self.hear, args=(self.process,), daemon=True).start()
+        threading.Thread(target=self.overhear, args=(self.process, self.last_words), daemon=True).start()
         self.screen_lost = False
         self.order(f"gentle {int(self.choice('Motion') == 'Gentle')}")
         self.order(f"chill {int(bool(self.settings.get('chill')))}")
@@ -471,10 +475,40 @@ class App:
         process.wait()
         self.inbox.put(("audio-ended" if audio else "ended", process))
 
+    @staticmethod
+    def overhear(process, words):
+        """What the graphics driver complains about, and where it was when it crashed."""
+        for line in process.stderr:
+            words.append(line.rstrip()[:300])
+            print(line, end="", file=sys.stderr, flush=True)
+
+    def remember_the_crash(self, process):
+        """Kept for `fidelity projectm`, so that nobody has to catch it in the act."""
+        code = process.returncode
+        try:
+            why = signal.Signals(-code).name if code and code < 0 else f"ended with {code}"
+        except ValueError:
+            why = str(code)
+        if why == "SIGKILL":
+            why = "SIGKILL: it stood still and was stopped, or the computer was out of memory"
+        milk = self.visual[2] == "milk"
+        crash = {"time": time.time(), "version": version(), "why": why, "visual": self.visual[2], "preset": self.preset_name if milk and self.preset is not None else None,
+                 "step": self.step, "said": list(self.last_words)[-40:]}  # fmt: skip
+        try:
+            (STATE / "native-crash.json").write_text(json.dumps({"crashes": [crash, *load(STATE / "native-crash.json", {}).get("crashes", [])][:5]}, indent=1))
+        except OSError:
+            pass
+        say(f"It stopped: {why}. {self.step}")
+
     def ended(self, process):
         if process is not self.process or self.quit:
             return
         now = time.monotonic()
+        if not self.screen_lost and not self.blind:
+            self.remember_the_crash(process)
+            if self.step.startswith("projectM") and self.milk_since is None:
+                # It never got going. So no more of it by itself, until it has worked once: see change_preset().
+                self.settings.set("milk works", False)
         self.writer.close()
         self.process = self.writer = None
         self.stat = {}
@@ -575,7 +609,7 @@ class App:
         if not self.settings.get("auto", True) or self.safe or self.mine or self.menu or not f or not f.song or self.suited == f.song["title"]:
             return
         first, self.suited = self.suited is None, f.song["title"]
-        which = "build" if first or self.video or object_of(self.record) else suits(f.song, (f.album or {}).get("genre"), self.known.bpm(f.song), self.shown, ("milk",) if self.no_milk else ())
+        which = "build" if first or self.video or object_of(self.record) else suits(f.song, (f.album or {}).get("genre"), self.known.bpm(f.song), self.shown, ("milk",) if self.no_milk or not self.settings.get("milk works") else ())
         self.shown = [which, *self.shown][:3]
         self.put(next(v for v in VISUALS if v[2] == which))
 
@@ -827,6 +861,15 @@ class App:
 
     # ---------- projectM's presets
 
+    def mind_the_milk(self, said):
+        """projectM has to show that it runs here, before it gets presets from the collection, or is picked for a song."""
+        if said.get("visual") != "milk":
+            self.milk_since = None
+        elif self.milk_since is None:
+            self.milk_since = time.monotonic()
+        elif not self.settings.get("milk works") and time.monotonic() - self.milk_since > 20:
+            self.settings.set("milk works", True)
+
     def change_preset(self, by=1):
         """The next one, or the one before. The ones here, yours in state/projectm, and those in state/projectm.zip."""
         before = self.been[-2] if by < 0 and len(self.been) > 1 else None
@@ -841,6 +884,9 @@ class App:
                 except (OSError, ValueError, AttributeError):
                     pass
                 self.presets = [*map(str, sorted(own)), *range(pack)]
+            if not self.settings.get("milk works") and before is None:  # start with one of ours: no shaders of its own, so it asks the least
+                mine = str(HERE / "presets/Sea Glass.milk")
+                return mine, Path(mine).stem, mine
             bad = self.settings.get("bad presets", [])
             left = [p for p in self.presets if p not in bad and p not in self.been[-min(50, len(self.presets) // 2):]]
             which = before if before is not None else random.choice(left or self.presets)
@@ -1275,9 +1321,12 @@ class App:
                 self.ear.music = bool(music)
             elif "stat" in said:
                 self.stat, self.stat_at = said, time.monotonic()
+                self.mind_the_milk(said)
                 self.keep_speed()
             elif "key" in said:
                 self.press(said["key"])
+            elif "step" in said:
+                self.step = said["step"]
             elif "knows" in said:
                 self.knows = (said["knows"], said.get("places") or [said["began"]], time.monotonic())
             elif "ring" in said:

@@ -2,6 +2,7 @@
 // opened when it's asked for: without it, everything else still works.
 #pragma once
 #include "gl.h"
+#include <cstdio>
 #include <dlfcn.h>
 #include <fstream>
 #include <sstream>
@@ -21,6 +22,9 @@ class Milk {
     void (*fps_)(void*, int32_t) = nullptr;
     int w = 0, h = 0;
     static inline bool refused = false;
+    bool fresh = false; // a preset that hasn't drawn yet
+    // The last thing it says before it stops is where it stopped.
+    static void step(const char* what) { std::printf("{\"step\":\"projectM: %s\"}\n", what), std::fflush(stdout); }
 
 public:
     std::string trouble;
@@ -28,9 +32,11 @@ public:
     bool open(const std::string& folder) {
         if (it || !trouble.empty()) return it;
         try {
+            step("opening the library");
             for (const std::string& path : {folder + "libprojectM-4.so.4", std::string("libprojectM-4.so.4")})
                 if ((library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL))) break;
             if (!library) throw std::runtime_error("projectM isn't here");
+            step("starting");
             it = find<void*()>("projectm_create")();
             if (!it) throw std::runtime_error("projectM doesn't start on this computer");
             size_ = find<void(void*, size_t, size_t)>("projectm_set_window_size");
@@ -43,7 +49,8 @@ public:
             find<void(void*, size_t, size_t)>("projectm_set_mesh_size")(it, 32, 24);
             find<void(void*, double)>("projectm_set_soft_cut_duration")(it, 0);
             find<void(void*, void (*)(const char*, const char*, void*), void*)>("projectm_set_preset_switch_failed_event_callback")(it, [](const char*, const char*, void*) { refused = true; }, nullptr);
-        } catch (const std::exception& problem) { trouble = problem.what(), it = nullptr; }
+        } catch (const std::exception& problem) { trouble = problem.what(), it = nullptr;
+        } catch (...) { trouble = "projectM doesn't start on this computer", it = nullptr; } // it has a C++ library of its own
         return it;
     }
     bool preset(const std::string& path) {
@@ -52,18 +59,26 @@ public:
         text << in.rdbuf();
         std::string s = text.str();
         if (!it || s.empty() || s.size() > 512000) return false;
-        refused = false;
-        load_(it, s.c_str(), false);
+        refused = false, fresh = true;
+        step("reading a preset and compiling its shaders");
+        try { load_(it, s.c_str(), false); } catch (...) { refused = true; }
+        step(refused ? "refused a preset" : "has a preset");
         return !refused;
     }
     // It can only draw to the screen itself, so its picture is taken from there.
     void draw(const Target& to, const std::vector<float>& sound, double hz) {
+        const bool first = fresh;
+        if (first) step("drawing the first picture");
         if (w != to.w || h != to.h) size_(it, size_t(w = to.w), size_t(h = to.h)), fps_(it, int32_t(hz));
         for (size_t i = 0; i < sound.size(); i += 480) hear_(it, &sound[i], unsigned(std::min<size_t>(480, sound.size() - i)), 1);
         glBindVertexArray(0);
         glActiveTexture(GL_TEXTURE0);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        draw_(it);
+        try { draw_(it); } catch (...) { trouble = "projectM stopped while it was drawing", it = nullptr; }
+        if (first) { // finished, and not only asked for: if the chip can't do it, it shows here
+            glFinish(), fresh = false;
+            step("drew the first picture");
+        }
         // It leaves things its own way.
         for (int i = 0; i < 16; i++) glBindSampler(GLuint(i), 0);
         glDisable(GL_BLEND), glDisable(GL_DEPTH_TEST), glDisable(GL_CULL_FACE), glDisable(GL_SCISSOR_TEST);
