@@ -335,7 +335,7 @@ def make_handler(app, covers, state, watcher, names, tv, tv_orders, phones, dept
                 return {"album": names.library.correct(sent["song"], sent.get("wrong"), sent["right"])}
             if sent.get("others"):
                 return {"others": names.library.candidates(sent["song"])}
-            library, song, heard = names.library, sent["song"], sent.get("heard") or []
+            library, song, heard = names.library, sent["song"], (sent.get("heard") or [])[-4:]
             if sent.get("maybe"):
                 library.look_up(song, heard)
                 return {}
