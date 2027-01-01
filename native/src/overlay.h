@@ -4,6 +4,7 @@
 #include "../vendor/stb_truetype.h"
 #include "cover.h"
 #include "gl.h"
+#include "written.h"
 #include <fstream>
 #include <future>
 #include <list>
@@ -298,6 +299,8 @@ class Overlay {
 public:
     bool idle() const { return idleF.v >= 1; }
     double lead = 0; // how late the TV is, in seconds
+    double beat = 0; // the drums, for the words in grains
+    bool writes = true, gentle = false;
     struct { bool on = false; double phase = 0; int count = 0, of = 12; } claps;
     double aside() const { return asideF.eased(); } // how far the cover makes room for the words
 
@@ -326,6 +329,7 @@ public:
         if (thumb) glDeleteTextures(1, &thumb);
         thumb = c.real ? texture(GL_RGBA8, c.size, c.size, GL_RGBA, GL_UNSIGNED_BYTE, c.pixels.data(), false, true) : 0;
         accent = {c.accent[0], c.accent[1], c.accent[2]};
+        written.wear(c), writingLine = -1;
     }
 
     // One order from app.py: a word, and then its parts with a tab before each. False if it isn't one of these.
@@ -333,9 +337,10 @@ public:
         auto p = split(order, '\t');
         p.resize(std::max<size_t>(p.size(), 6));
         const std::string& what = p[0];
-        if (what == "card") cardOn = p[1] == "1", card.set({p[2], p[3], p[4]});
+        if (what == "card") cardOn = p[1] == "1", card.set({p[2], p[3], p[4]}), songIs = p[2], marked = false;
+        else if (what == "written") writes = p[1] != "0";
         else if (what == "lyrics") {
-            verses.clear(), laid = false, roll = -1, rolling = 0;
+            verses.clear(), marked = false, written.line = writingLine = -1, laid = false, roll = -1, rolling = 0;
             for (size_t i = 1; i < p.size(); i++)
                 if (auto v = split(p[i], '\x1f'); v.size() == 2) verses.push_back({std::atof(v[0].c_str()), v[1], {}});
             for (size_t i = 0; i + 1 < verses.size();) // a short breath isn't worth a mention
@@ -455,6 +460,73 @@ private:
         text(STRONG, 50, s[0], left, 816, ivory), text(TEXT, 34, s[1], left, 882, accent), text(TEXT, 26, s[2], left, 930, soft);
     }
 
+    // ---------- the big lines, in grains: written.h
+    Written written;
+    std::future<std::vector<Written::Seat>> writing;
+    std::vector<bool> big;
+    std::string songIs;
+    bool marked = false;
+    long writingLine = -1;
+
+    // As large as it fits next to the cover, and then a place in the letters for every grain.
+    std::vector<Written::Seat> compose(const std::string& s, const std::vector<Written::Ink>& inks) {
+        double size = 210;
+        std::vector<std::string> rows;
+        for (; size > 78; size -= 6) {
+            rows = wrap(STRONG, size, s, 724, 6);
+            bool fits = double(rows.size()) * size * 1.02 < 600;
+            size_t told = 0;
+            for (auto& r : rows) fits = fits && measure(STRONG, size, r) <= 724, told += r.size();
+            if (fits && told + 8 > s.size()) break; // and nothing was left out
+        }
+        std::vector<Written::Seat> out;
+        std::vector<std::array<float, 2>> places;
+        const double step = size * 1.02, top = -step * double(rows.size()) / 2;
+        for (size_t r = 0; r < rows.size(); r++) {
+            auto [l, px] = drawn(STRONG, size / 2, rows[r]);
+            for (int y = 0; y < l.h; y++)
+                for (int x = 0; x < l.w; x++)
+                    if (px[(size_t(y) * size_t(l.w) + size_t(x)) * 2] > 120) places.push_back({float((x + l.left) * 2 - 362), float((y + l.top) * 2 + top + step * double(r))});
+        }
+        std::mt19937 dice(unsigned(s.size() * 7919 + places.size()));
+        const size_t grains = std::min<size_t>(places.size() * 4 / 5, 30000); // one for every 5 points of letter
+        for (size_t i = 0; i < grains && !inks.empty(); i++) {
+            auto& p = places[i * places.size() / grains];
+            const double down = (p[1] - top) / std::max(1.0, -2 * top) + double(dice() % 1000) / 1000 * 0.24 - 0.12;
+            auto& ink = inks[size_t(std::clamp(down, 0.0, 0.9999) * double(inks.size()))];
+            const uint32_t d = dice();
+            out.push_back({p[0] + float(dice() % 200) / 100, p[1] + float(dice() % 200) / 100, ink.u, ink.v, {ink.c[0], ink.c[1], ink.c[2], 255}, {uint8_t(d), uint8_t(d >> 8), uint8_t(d >> 16), uint8_t(d >> 24)}});
+        }
+        return out;
+    }
+
+    double ends(size_t i) const { return std::min(verses[i].at + 7, i + 1 < verses.size() ? verses[i + 1].at : 1e9); } // and not through a whole solo
+
+    // Draws the one that is on, if there is one. Gives how much of the rolling words there should still be.
+    double write(double at, double now) {
+        if (!marked) {
+            std::vector<std::pair<double, std::string>> l;
+            for (auto& v : verses) l.push_back({v.at, v.text});
+            marked = true, big = bigLines(l, songIs);
+        }
+        long which = -1;
+        for (size_t i = 0; i < verses.size(); i++) {
+            if (big[i] && at > verses[i].at - 4 && at < ends(i) + 2) { which = long(i); break; }
+        }
+        if (which < 0) return 1;
+        if (writing.valid() && writing.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            auto seats = writing.get();
+            if (writingLine == which) written.take(which, seats);
+        }
+        if (written.line != which) {
+            if (!writing.valid()) writingLine = which, writing = std::async(std::launch::async, [this, s = verses[size_t(which)].text, inks = written.inks] { return compose(s, inks); });
+            return 1;
+        }
+        const double from = verses[size_t(which)].at, to = ends(size_t(which));
+        written.draw(at - from, at - to + 0.4, SIDE + 362, 70 + (floor_ - 70) * 0.5, now, beat, scale, dx, dy, W, H, sungF.eased());
+        return 1 - smooth((at - from + 0.5) / 0.45) * (1 - smooth((at - to + 0.05) / 0.45));
+    }
+
     // The words roll by as they're sung. Next to the cover, which makes room for them; or over anything else, on black glass
     // that has no edge.
     static constexpr double SIDE = 1136;
@@ -506,6 +578,11 @@ private:
         if (base < 0) y = anchor;
 
         fade = sungF.eased();
+        if (bare && writes && !gentle) {
+            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
+            fade *= write(at, now);
+            if (fade < 0.004) return;
+        }
         if (!bare) {
             double wide = 500;
             for (long i = std::max(first, base); i <= std::min(last, base + 2); i++) wide = std::max(wide, verses[size_t(i)].wide * (i == base || i == here ? 1 : small));

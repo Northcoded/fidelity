@@ -1075,6 +1075,7 @@ class App:
             ("", "Phone remote", None, None, lambda by: self.invite()),
             ("", more, None, None, None),
             (more, "Motion", self.choice("Motion"), None, step("Motion")),
+            (more, "Lyrics in grains", None, self.settings.get("written", True), flip("written", True)),
             (more, "React to drops", None, not self.settings.get("chill"), self.flip_chill),
             (more, "Real depth", None, self.settings.get("depth", True), self.flip_depth),
             (more, "Your videos", self.choice("Videos"), None, step("Videos")),
@@ -1238,6 +1239,7 @@ class App:
         at = self.follow.position() if self.follow else None
         look, side = self.choice("Look"), self.sides.read() if self.record else None  # with two sides, side B comes towards you
         self.show("ridges", f"{'ink' if look == 'Ink' else 'lines'} {int(look == 'Two sides' and bool(side) and side[0] in 'BDFH')}")
+        self.show("written", int(self.settings.get("written", True)))
         self.show("lyrics", *(f"{line['at']}\x1f{line['text']}" for line in self.lines))
         # It keeps time by itself. It's told where the record is when that changes, and now and then.
         on = at is not None and bool(self.lines) and self.ear.music and self.settings.get("lyrics", True)
