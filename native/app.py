@@ -46,8 +46,8 @@ DRM = Path(os.environ.get("FIDELITY_DRM", "/sys/class/drm"))
 RUN = Path(os.environ.get("FIDELITY_RUN") or Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "fidelity")  # in memory
 SERVER = "http://127.0.0.1:" + os.environ.get("FIDELITY_PORT", "8080")
 TV = "fidelity-tv.service"
-VISUALS = (("living-build", "Your cover", "build"), ("lavalamp", "Lava lamp", "lamp"), ("liquid", "Liquid", "liquid"), ("projectm", "projectM", "milk"))  # what phones call it, its name, and what fidelity-native calls it
-CHOICES = {"Motion": ("Full", "Gentle"), "Now playing": ("Automatic", "Periodic", "Always", "Minimal"), "Idle": ("Clock", "Black", "Visual"), "Videos": ("In the cover", "Behind the cover", "Off"), "TV off after": ("15 minutes", "30 minutes", "1 hour", "Never")}
+VISUALS = (("living-build", "Your cover", "build"), ("lavalamp", "Lava lamp", "lamp"), ("liquid", "Liquid", "liquid"), ("ridges", "Ridges", "ridges"), ("projectm", "projectM", "milk"))  # what phones call it, its name, and what fidelity-native calls it
+CHOICES = {"Motion": ("Full", "Gentle"), "Now playing": ("Automatic", "Periodic", "Always", "Minimal"), "Idle": ("Clock", "Black", "Visual"), "Videos": ("In the cover", "Behind the cover", "Off"), "Look": ("Lines", "Ink", "Two sides"), "TV off after": ("15 minutes", "30 minutes", "1 hour", "Never")}
 SIDES = "ABCDEFGH"
 KEYS = ("up", "down", "left", "right", "ok", "back", "menu", "info", "lyrics")
 LISTENS = ("mic", "known", "careful", "songs", "learn", "forget", "claps")  # orders for the process that listens
@@ -1053,6 +1053,7 @@ class App:
         this, more = "This record", "Settings"
         rows = [
             ("", "Visual", self.visual[1], None, lambda by: self.choose(VISUALS[(at + by) % len(VISUALS)])),
+            *([("", "Look", self.choice("Look"), None, step("Look"))] if self.visual[2] == "ridges" else []),
             *([("", "Preset", self.preset_name if self.preset is not None else "Loading", None, self.change_preset)] if self.visual[2] == "milk" else []),
             ("", "Pick for me", None, self.settings.get("auto", True), self.flip_auto),
             ("", "Lyrics", None, self.settings.get("lyrics", True), flip("lyrics", True)),
@@ -1235,6 +1236,8 @@ class App:
         else:
             self.show("card", 0, "", "", "")
         at = self.follow.position() if self.follow else None
+        look, side = self.choice("Look"), self.sides.read() if self.record else None  # with two sides, side B comes towards you
+        self.show("ridges", f"{'ink' if look == 'Ink' else 'lines'} {int(look == 'Two sides' and bool(side) and side[0] in 'BDFH')}")
         self.show("lyrics", *(f"{line['at']}\x1f{line['text']}" for line in self.lines))
         # It keeps time by itself. It's told where the record is when that changes, and now and then.
         on = at is not None and bool(self.lines) and self.ear.music and self.settings.get("lyrics", True)

@@ -3,14 +3,14 @@ one all evening. The same song gets the same one if the rest is the same."""
 import hashlib
 
 KINDS = (  # what's in the name of a genre, and how well each visual goes with it
-    (("electronic", "dance", "techno", "house", "trance", "dub", "psychedel", "prog", "hip-hop", "hip hop", "rap", "disco", "funk", "industrial"), {"milk": 3, "liquid": 2, "lamp": 0.5}),
-    (("ambient", "jazz", "classical", "folk", "singer", "blues", "soul", "r&b", "acoustic", "new age", "easy", "vocal", "bossa", "soundtrack"), {"milk": 0, "liquid": 1.5, "lamp": 3}),
+    (("electronic", "dance", "techno", "house", "trance", "dub", "psychedel", "prog", "hip-hop", "hip hop", "rap", "disco", "funk", "industrial"), {"milk": 3, "liquid": 2, "ridges": 2.6, "lamp": 0.5}),
+    (("ambient", "jazz", "classical", "folk", "singer", "blues", "soul", "r&b", "acoustic", "new age", "easy", "vocal", "bossa", "soundtrack"), {"milk": 0, "liquid": 1.5, "ridges": 1.6, "lamp": 3}),
 )
-OTHERS = {"milk": 2, "liquid": 2, "lamp": 1.2}
+OTHERS = {"milk": 2, "liquid": 2, "ridges": 2.4, "lamp": 1.2}
 
 
 def suits(song, genre="", bpm=None, before=(), without=()):
-    """One of build, lamp, liquid and milk. before: those of the songs before this one, the last one first."""
+    """One of build, lamp, liquid, ridges and milk. before: those of the songs before this one, the last one first."""
     genre = (genre or "").lower()
     fit = {"build": 2.4, **next((f for words, f in KINDS if any(w in genre for w in words)), OTHERS)}
     if bpm:
