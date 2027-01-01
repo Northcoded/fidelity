@@ -32,7 +32,7 @@ vec3 home(vec2 uv,float relief,out float w){vec2 p=(uv-.5)*36.;float r=length(p)
     // Where every grain is next. Worked out once a picture, and kept on the graphics chip.
     static constexpr const char* MOVE = R"(
 layout(location=0)in vec2 uv;layout(location=2)in vec4 d;layout(location=3)in vec4 land;layout(location=4)in vec4 st;layout(location=5)in vec4 was;layout(location=6)in vec4 ran;layout(location=7)in vec4 thing;
-uniform float dt,kick,push,snap,hiss,tune,pitch,grow,fresh;uniform vec4 way;uniform int shape;out vec4 is;out vec4 runs;
+uniform float dt,kick,push,snap,hiss,tune,pitch,grow,fresh,spin,crack,kicks,twist,halo,level;uniform vec4 way;uniform int shape;out vec4 is;out vec4 runs;
 vec3 flow(vec3 p,float t){return vec3(sin(p.y*.17+t)+cos(p.z*.13-t*.7),sin(p.z*.15-t*.8)+cos(p.x*.12+t),sin(p.x*.16+t*.6)+cos(p.y*.14-t));}
 vec3 shapeOf(vec2 uv,vec2 p,float deep){
  float a,h,r;
@@ -46,8 +46,18 @@ vec3 shapeOf(vec2 uv,vec2 p,float deep){
  if(shape==6){ // nobody knows yet what's on: dust, that drifts in and gathers
   float s=T*(.22+.34*d.z*d.z)*(d.w>.5?1.:.8);a=d.x*6.2832+s;r=mix(40.,17.,near_)*(.22+.78*sqrt(d.y))*(1.+.16*bass+.10*sin(T*.8+d.z*9.));
   h=(d.w-.5)*mix(34.,15.,near_)*(1.-.35*d.y)+2.2*sin(a*2.+T*.6)+5.*wave(r/40.)*(d.z-.3);return vec3(cos(a)*r*1.25,h,sin(a)*r*.8);}
- if(shape==5){a=.55*sin(T*.37)+max(0.,age-41.*BEAT)*.5*smoothstep(41.*BEAT,46.*BEAT,age);vec3 q=thing.xyz*(25.+1.6*bass+wave(length(thing.xyz)*1.1)*1.6);
-  float c=cos(a),s=sin(a);return vec3(q.x*c+q.z*s,q.y-.6,q.z*c-q.x*s);} // the thing on the cover, all the way round
+ if(shape==5){ // the thing on the cover, all the way round. It plays along, each part of the music with something else
+  vec3 q=thing.xyz,cell=floor(q*2.3+vec3(.37,.61,.13)),mid=(cell+.5-vec3(.37,.61,.13))/2.3;float id=fract(sin(dot(cell,vec3(12.9,78.2,37.7)))*43758.5),grow_=smoothstep(40.*BEAT,45.*BEAT,age);
+  // A kick knocks lumps off its skin, others each time. Only some of the grains go: what is under them stays whole, because on
+  // many covers it's a person.
+  float mine=exp(-pow((fract(id+kicks*.381966)-.5)/.27,2.)),jump=crack*mine*step(d.y,.42);q+=normalize(mix(q,mid,.6)+vec3(0.,.04,0.))*jump*(.20+.26*d.y);
+  // The bass fills it from below.
+  float low=1.-smoothstep(-.9,.9,q.y);q*=1.+bass*(.05+.10*low)+wave(length(thing.xyz)*1.1)*.05;
+  // The melody lifts a ring of it off, at its own height, and carries it round.
+  float ring=halo*exp(-pow((thing.y-level)/.16,2.))*step(.55,d.w)*(.35+.65*d.z),round_=halo*ring*.9*(.6+.8*d.x);q.xz*=1.+.55*ring;q.y+=.05*ring*sin(T*3.+d.x*6.28);
+  // A snare wrings it.
+  a=spin+round_+twist*q.y*1.15;float c=cos(a),s=sin(a);q=vec3(q.x*c+q.z*s,q.y,q.z*c-q.x*s)*25.*mix(1.,1.04,grow_);q.y+=-.6+1.5*bass;
+  return q;}
  h=(deep-.45)*27.;return vec3(p*(1.-h/74.),h);} // the photo itself, with its far things far
 void main(){
  gl_Position=vec4(9.,9.,9.,1.);gl_PointSize=1.;
@@ -70,18 +80,18 @@ void main(){
   else{float f=smoothstep(mix(0.,.25,burst),1.,out_/mix(2.6,3.2,burst));q=mix(at,shapeOf(uv,p,st.r*1.2),f)+vec3(0.,0.,9.*sin(f*3.14)*(d.z-.3));}}
  vec3 x=was.xyz,v=ran.xyz,off=x-q;float far=length(off),knocked=sits*smoothstep(.1,1.2,far);
  // The pull home: firm where it has to land on time, soft where it's free, and softest for one that was knocked off.
- float firm=out_>0.&&(shape==2||shape==4)?1.:out_>0.&&shape==5?1.6:0.,pull=mix(mix(95.,mix(13.,34.,firm),loose),5.,knocked); // thrown, they fly free for a moment before anything calls them
+ float firm=out_>0.&&(shape==2||shape==4)?1.:out_>0.&&shape==5?2.4:0.,pull=mix(mix(95.,mix(13.,34.,firm),loose),5.,knocked); // thrown, they fly free for a moment before anything calls them
  pull*=mix(1.,mix(.06,1.,smoothstep(.5,2.6,out_)),burst*step(.0001,out_));float drag=2.*sqrt(pull)*mix(.95,.6,max(loose,knocked));
  vec3 force=-off*pull-v*drag;
  float free=max(loose,knocked);
- force+=flow(x*(1.+.2*bass)+d.xyz*3.,T*.7)*free*(4.+30.*tune)*max(.12,1.-.45*firm*firm);        // the melody stirs,
- force+=vec3(-x.z,(pitch-.4)*14.,x.x)*free*tune*max(0.,1.-.7*firm)*vec3(.5,1.,.5);                     // and carries them round, higher as it goes higher
+ force+=flow(x*(1.+.2*bass)+d.xyz*3.,T*.7)*free*(4.+30.*tune)*max(.10,1.-.45*firm*firm);        // the melody stirs,
+ force+=vec3(-x.z,(pitch-.4)*14.,x.x)*free*tune*max(0.,1.-.7*min(firm,1.43))*vec3(.5,1.,.5);                     // and carries them round, higher as it goes higher
  v+=force*dt;
  // The drums: a kick throws them out from the middle, a snare shakes them sideways.
  float ring=exp(-pow((R0-.42*d.w)/.35,2.)),luck=step(mix(.35,.0,loose),fract(d.x*7.3+d.y*3.1+T*.37));
  vec3 out3=normalize(vec3(p.x+(d.x-.5)*6.,p.y+(d.z-.5)*6.,9.+8.*d.w));if(shape>0&&out_>1.5)out3=normalize(x+vec3(.01));
- v+=out3*push*luck*mix(17.*ring,7.+9.*d.z,loose)*(.5+d.w);
- v+=(d.zxy-.5)*vec3(1.,.8,.7)*snap*luck*mix(9.,13.,loose);
+ v+=out3*push*luck*(shape==5&&out_>2.?.35:1.)*mix(17.*ring,7.+9.*d.z,loose)*(.5+d.w);
+ v+=(d.zxy-.5)*vec3(1.,.8,.7)*snap*luck*(shape==5&&out_>2.?.35:1.)*mix(9.,13.,loose);
  if(burst>.5&&out_>0.&&out_<=dt*1.01)v=normalize(vec3(p*(.6+.5*d.y)+(d.xz-.5)*9.,5.+13.*d.w*d.w))*(16.+44.*d.z*d.z)*(1.15-.45*R0);
  x+=v*dt;
  float still=sits*(1.-smoothstep(.25,1.3,length(x-q)));                              // sat, and behind the sharp cover: not needed
@@ -154,6 +164,25 @@ void main(){vec3 c=texture(room,v).rgb;if(shows>0.){vec2 q=v-.5;c=mix(c,texture(
     double tense = 0;   // the bass is gone, and may come back any moment
     bool waiting = false, left = false; // for a name; and nothing on the screen, because the record is over
     double waited = 0, blank = 0, arrive = 1;
+    // What the music does to an object.
+    struct { double spin = 0, crack = 0, twist = 0, turning = 0, halo = 0, level = 0; int kicks = 0, held = 0; bool odd = false; } play;
+    void perform(const Music& m, bool thrown) {
+        const double dt = std::min(0.05, m.dt), calm = m.gentle ? 0.35 : 1;
+        play.spin += dt * (0.30 + 0.45 * m.song.lift) * (1 - 0.8 * tense);
+        play.crack *= std::exp(-dt * 5);
+        if (thrown || m.kickHit * calm > 0.12) {
+            const double how = thrown ? 2.2 : m.kickHit * calm * (0.55 + 0.6 * m.song.lift);
+            if (how > play.crack) play.crack = how, play.kicks = (play.kicks + 1) % 1000;
+        }
+        if (m.snareHit * calm > 0.12) play.odd = !play.odd, play.turning += (play.odd ? 1 : -1) * m.snareHit * calm * 3.4;
+        for (int i = 0; i < 4; i++) { // a spring, that swings back a few times
+            play.turning += (-play.twist * 150 - play.turning * 5) * dt / 4;
+            play.twist += play.turning * dt / 4;
+        }
+        const double tune = m.parts.melody * calm;
+        play.halo += (tune - play.halo) * near(dt, tune > play.halo ? 9 : 2.5);
+        play.level += (clamp(m.parts.height * 2 - 1, -0.85, 0.85) - play.level) * near(dt, 6);
+    }
     bool burst = false; // it did, and this is how the cover went
 
     void dress() {
@@ -319,6 +348,9 @@ public:
             if (next) dress();
             if (!now) return;
         }
+        // An object is worth a longer look: four times four beats more.
+        if (shape == OBJECT && age < WIND) play.held = 0;
+        if (shape == OBJECT && age > 52 * BEAT && age < 53 * BEAT && play.held < 4 && only < 0 && !(next && !next->quiet)) age -= 4 * BEAT, play.held++;
         if (age < WIND && !burst && beatsOf(age - m.dt) < 35 && beatsOf(age) >= 35) choose();
 
         // The bass comes back: a whole cover bursts, all of it at once. Anything else is thrown about.
@@ -332,6 +364,8 @@ public:
             age = WIND + 0.001, burst = true;
         }
 
+        perform(m, thrown);
+
         frame++;
         // While the cover is whole, a third of the grains are enough for the drums to knock off.
         const int some = waiting && age > 41 * BEAT ? int(count * (0.05 + 0.75 * smooth((waited - 1) / 9))) : busy() ? count : count / 3;
@@ -342,7 +376,7 @@ public:
         double facing = (shaped && shape == DEEP ? 0.75 : 0.42) * std::sin(m.motion * (shaped && shape == DEEP ? 0.5 : 0.24)) * 0.8 * (0.45 + 0.9 * lift), wide = 0.88 + 0.2 * lift + 0.1 * m.song.surge, ease = near(m.dt, 1.7);
         yaw += std::atan2(std::sin(facing - yaw), std::cos(facing - yaw)) * near(m.dt, 2.2);
         up += ((shaped && shape == OCEAN ? 0.26 : shaped && shape == PLANET ? 0.14 : 0.05) - up) * ease;
-        far += ((80 - 23 * finished) * wide * (1 - 0.13 * tense) - far) * ease;
+        far += ((80 - 23 * finished) * wide * (1 - 0.13 * tense) * (shaped && shape == OBJECT ? 0.88 : 1) - far) * ease;
         if (thrown) far *= 1.16; // and you are knocked back a little
         aim += (-1.5 - aim) * ease;
         double e = clamp(up + 0.05 * std::sin(m.motion * 0.4), 0.03, 1.5), d = far * (1 - 0.017 * m.punch);
@@ -383,6 +417,7 @@ public:
         move.set("dt", std::min(0.034, m.dt)), move.set("kick", m.kick), move.set("push", (thrown ? 3 : m.kickHit) * calm * (0.55 + 0.6 * lift)), move.set("snap", m.snareHit * calm * (0.5 + 0.6 * lift));
         move.set("hiss", parts.hat * calm), move.set("tune", parts.melody * calm), move.set("pitch", parts.height), move.set("fresh", fresh ? 1.0 : 0.0), move.set("shape", shape);
         move.set("grow", std::sqrt(double(MOST) / count));
+        move.set("spin", play.spin), move.set("crack", play.crack), move.set("kicks", double(play.kicks)), move.set("twist", play.twist), move.set("halo", play.halo), move.set("level", play.level);
         const bool first = fresh; // everyone, once: those not used now may be later
         fresh = false;
         glBindVertexArray(moveAt[here]);
